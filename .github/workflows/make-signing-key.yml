@@ -3,6 +3,7 @@
 # 1. Add a repository secret LEDGER_KEY_PASSWORD (16+ characters you choose).
 # 2. Run this workflow and download signing-key.txt from the finished run.
 # 3. Paste its whole text into a second secret, LEDGER_KEYSTORE_BASE64.
+# 4. Run "Build APK" by hand. Its APK is now signed with your key.
 #
 # Keep signing-key.txt and the password somewhere safe: without both, no future
 # build can update an installed app. The file is locked with the password, and
