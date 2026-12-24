@@ -1,4 +1,5 @@
-# Makes your APK signing key, once. Run it by hand from the Actions tab.
+# Makes your APK signing key, once, if you have no key of your own to reuse (see
+# build-apk.yml). Run it by hand from the Actions tab.
 #
 # 1. Add a repository secret LEDGER_KEY_PASSWORD (16+ characters you choose).
 # 2. Run this workflow and download signing-key.txt from the finished run.
@@ -23,7 +24,7 @@ jobs:
       - name: Make the key
         env:
           KEY_PASSWORD: ${{ secrets.LEDGER_KEY_PASSWORD }}
-          HAS_KEY: ${{ secrets.LEDGER_KEYSTORE_BASE64 != '' }}
+          HAS_KEY: ${{ secrets.LEDGER_KEYSTORE_BASE64 != '' || secrets.KEYSTORE_BASE64 != '' }}
         run: |
           set -euo pipefail
           if [ "$HAS_KEY" = "true" ]; then

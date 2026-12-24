@@ -1,9 +1,14 @@
 # Builds an installable release APK (64-bit ARM) on every push, or by hand from
 # the Actions tab. The APK is attached to the finished run under "Artifacts".
 #
-# Signing: with the secrets LEDGER_KEY_PASSWORD and LEDGER_KEYSTORE_BASE64 set
-# (see make-signing-key.yml), the APK is signed with your own key. Without them
-# it keeps the public debug key and "debugkey" appears in the file name.
+# Signing uses the first of these that is set in the repository secrets:
+#   1. A key you already have: KEYSTORE_BASE64, SIGNING_KEY_ALIAS,
+#      SIGNING_STORE_PASSWORD and SIGNING_KEY_PASSWORD.
+#   2. A key from make-signing-key.yml: LEDGER_KEYSTORE_BASE64 and
+#      LEDGER_KEY_PASSWORD.
+#   3. Neither: the public debug key, with "debugkey" in the file name.
+# After changing the secrets, re-running just the "sign" job is enough for a
+# week. Changing the key means uninstalling the app first.
 name: Build APK
 
 on:
@@ -57,7 +62,8 @@ jobs:
           name: build-output
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
 
   # A separate job, so no dependency's build code ever runs next to the key.
   sign:
@@ -72,24 +78,47 @@ jobs:
       - name: Sign and check
         id: sign
         env:
-          KEYSTORE_BASE64: ${{ secrets.LEDGER_KEYSTORE_BASE64 }}
-          KEY_PASSWORD: ${{ secrets.LEDGER_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          LEDGER_KEYSTORE_BASE64: ${{ secrets.LEDGER_KEYSTORE_BASE64 }}
+          LEDGER_KEY_PASSWORD: ${{ secrets.LEDGER_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           tools="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
           version="$("${tools}aapt2" dump badging app-release.apk | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            if [ -z "$KEY_PASSWORD" ]; then
-              echo "::error::LEDGER_KEYSTORE_BASE64 is set but LEDGER_KEY_PASSWORD is missing."
+          need() {
+            if [ -z "$2" ]; then
+              echo "::error::The signing key is only partly set up: the secret $1 is missing."
               exit 1
             fi
+          }
+
+          if [ -n "$KEYSTORE_BASE64$KEY_ALIAS$STORE_PASSWORD$KEY_PASSWORD" ]; then
+            need KEYSTORE_BASE64 "$KEYSTORE_BASE64"
+            need SIGNING_KEY_ALIAS "$KEY_ALIAS"
+            need SIGNING_STORE_PASSWORD "$STORE_PASSWORD"
+            need SIGNING_KEY_PASSWORD "$KEY_PASSWORD"
+          elif [ -n "$LEDGER_KEYSTORE_BASE64" ]; then
+            need LEDGER_KEY_PASSWORD "$LEDGER_KEY_PASSWORD"
+            KEYSTORE_BASE64="$LEDGER_KEYSTORE_BASE64"
+            KEY_ALIAS=ledger
+            STORE_PASSWORD="$LEDGER_KEY_PASSWORD"
+            KEY_PASSWORD="$LEDGER_KEY_PASSWORD"
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export STORE_PASSWORD KEY_PASSWORD
             umask 077
-            trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/release.p12"
+            keystore="$RUNNER_TEMP/release.keystore"
+            trap 'rm -f "$keystore"' EXIT
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode --ignore-garbage > "$keystore"
             apk="pocket-ledger-$version-build$GITHUB_RUN_NUMBER.apk"
-            "${tools}apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 \
-              --ks-key-alias ledger --ks-pass env:KEY_PASSWORD --out "$apk" app-release.apk
+            "${tools}apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "$apk" app-release.apk
             signed_with="your own key"
           else
             apk="pocket-ledger-$version-build$GITHUB_RUN_NUMBER-debugkey.apk"
@@ -103,7 +132,7 @@ jobs:
             echo "Signed with $signed_with."
             echo '```'
             "${tools}aapt2" dump badging "$apk" | grep -E '^(package|minSdkVersion|targetSdkVersion|uses-permission|native-code|application-label:)'
-            "${tools}apksigner" verify --verbose --print-certs "$apk"
+            "${tools}apksigner" verify --print-certs "$apk" | grep 'certificate SHA-256 digest'
             echo "Size: $(stat -c %s "$apk") bytes"
             sha256sum "$apk"
             echo '```'
@@ -115,5 +144,6 @@ jobs:
         with:
           path: ${{ steps.sign.outputs.apk }}
           archive: false
+          overwrite: true
           if-no-files-found: error
           retention-days: 90
