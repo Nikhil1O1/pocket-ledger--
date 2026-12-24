@@ -1,0 +1,47 @@
+# Makes your APK signing key, once. Run it by hand from the Actions tab.
+#
+# 1. Add a repository secret LEDGER_KEY_PASSWORD (16+ characters you choose).
+# 2. Run this workflow and download signing-key.txt from the finished run.
+# 3. Paste its whole text into a second secret, LEDGER_KEYSTORE_BASE64.
+#
+# Keep signing-key.txt and the password somewhere safe: without both, no future
+# build can update an installed app. The file is locked with the password, and
+# GitHub deletes its copy after a day.
+name: Make signing key
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  make-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Make the key
+        env:
+          KEY_PASSWORD: ${{ secrets.LEDGER_KEY_PASSWORD }}
+          HAS_KEY: ${{ secrets.LEDGER_KEYSTORE_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEY" = "true" ]; then
+            echo "::error::A signing key is already set. A new one could not update the installed app."
+            exit 1
+          fi
+          if [ "${#KEY_PASSWORD}" -lt 16 ]; then
+            echo "::error::Add a repository secret LEDGER_KEY_PASSWORD with at least 16 characters first."
+            exit 1
+          fi
+          umask 077
+          keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/release.p12" \
+            -storepass:env KEY_PASSWORD -alias ledger -dname "CN=Pocket Ledger personal build" \
+            -keyalg RSA -keysize 4096 -validity 10950
+          base64 -w0 "$RUNNER_TEMP/release.p12" > signing-key.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: signing-key.txt
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
