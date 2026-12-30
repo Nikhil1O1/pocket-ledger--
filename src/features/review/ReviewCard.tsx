@@ -5,6 +5,7 @@ import { Text, TextInput } from "@/components/Text";
 import {
   CategoryIcon,
   CategoryPickerSheet,
+  Chip,
   ListGroup,
   ListRow,
   PressScale,
@@ -12,6 +13,7 @@ import {
   TagInput,
 } from "@/components";
 import { parsedFromMessage } from "@/dao/rawMessages";
+import { onCardFor } from "@/ingestion/cardSide";
 import { categorize, type CategorizeResult } from "@/ingestion/categorizer";
 import { normalizeMerchantName } from "@/ingestion/rules/normalize";
 import { isSelfTransfer } from "@/ingestion/selfTransfer";
@@ -29,8 +31,8 @@ import type { LearnDecision } from "./useReviewQueue";
 
 /** What the stack can ask of the card on top (buttons and swipes live in the stack). */
 export interface ReviewCardHandle {
-  /** Commits the card. Returns false (and does nothing) when it can't be added yet. */
-  confirm: () => boolean;
+  /** Commits the card and returns null, or does nothing and returns what is missing. */
+  confirm: () => string | null;
 }
 
 const UPI_CLASS_LABEL: Partial<Record<UpiClass, string>> = {
@@ -83,6 +85,11 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
     parsed?.merchantNorm ?? null
   );
   const [excluded, setExcluded] = useState(false);
+  // Bank or credit card. `side` is what the message and its account say (null =
+  // they don't, undefined = still looking); the user's own answer wins.
+  const [side, setSide] = useState<boolean | null | undefined>(undefined);
+  const [answer, setAnswer] = useState<boolean | null>(null);
+  const onCard = answer ?? side ?? null;
   const [catSheet, setCatSheet] = useState(false);
   const [rawExpanded, setRawExpanded] = useState(false);
 
@@ -108,12 +115,17 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
 
   useEffect(() => {
     let alive = true;
+    (parsed ? onCardFor(message, parsed) : Promise.resolve(false)).then((s) => {
+      if (alive) setSide(s);
+    });
     (async () => {
       const result = await categorize({
         upiId,
         upiClass: parsed?.upiClass ?? null,
         merchantNorm: parsed?.merchantNorm ?? null,
         merchant: parsed?.merchant ?? null,
+        type: parsed?.type ?? null,
+        card: parsed?.card,
       });
       if (!alive) return;
       setPrefill(result);
@@ -144,6 +156,8 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
       upiClass: parsed?.upiClass ?? null,
       merchantNorm: norm,
       merchant: title || null,
+      type,
+      card: onCard ? "card" : "bank",
     });
     setPrefill(result);
     // Only adopt the match when an actual rule fired — don't wipe a manual pick.
@@ -161,7 +175,13 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
   };
 
   const amount = parseAmount(amountRaw);
-  const canConfirm = amount > 0 && !!profileId;
+  const missing =
+    amount <= 0 || !profileId
+      ? "Enter an amount first."
+      : onCard === null
+        ? "Say if it was a credit card first."
+        : null;
+  const canConfirm = missing === null;
   const category = categories.find((c) => c.id === categoryId) ?? null;
 
   const upiClass = prefill?.upiClass ?? parsed?.upiClass ?? null;
@@ -199,7 +219,8 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
         timestamp,
         note: note.trim() || null,
         tagNames,
-        excluded,
+        excluded: excluded && !onCard,
+        onCard: !!onCard,
       },
       {
         matchedRouteId: prefill?.routeId ?? null,
@@ -215,9 +236,8 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
   };
 
   const confirm = () => {
-    if (!canConfirm) return false;
-    onConfirm(...build());
-    return true;
+    if (canConfirm) onConfirm(...build());
+    return missing;
   };
 
   useImperativeHandle(ref, () => ({ confirm }));
@@ -287,6 +307,35 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
           </View>
         ) : null}
 
+        {side === null ? (
+          <View style={[styles.transferHint, { backgroundColor: colors.surfaceHigh }]}>
+            <AppIcon name="CreditCard" size={20} color={colors.caution} weight="bold" />
+            <View style={[styles.flex, styles.question]}>
+              <View>
+                <Text style={[typography.bodyStrong, { color: colors.text }]}>
+                  Was this on a credit card?
+                </Text>
+                <Text style={[typography.footnote, { color: colors.textSecondary }]}>
+                  The message doesn’t say.
+                  {parsed?.accountLast4 ? " Your answer is remembered for this card." : ""}
+                </Text>
+              </View>
+              <View style={styles.answers}>
+                <Chip
+                  label="Credit card"
+                  selected={answer === true}
+                  onPress={() => setAnswer(true)}
+                />
+                <Chip
+                  label="Debit card or bank"
+                  selected={answer === false}
+                  onPress={() => setAnswer(false)}
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
+
         <PressScale
           accessibilityRole="button"
           accessibilityLabel={`Category: ${category?.name ?? "None"}`}
@@ -330,7 +379,7 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
         <SegmentedControl<TxType>
           segments={[
             { label: "Spent", value: "DEBIT" },
-            { label: "Received", value: "CREDIT" },
+            { label: onCard ? "Paid / refund" : "Received", value: "CREDIT" },
           ]}
           value={type}
           onChange={setType}
@@ -370,12 +419,22 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
               onSwitchChange={setRemember}
             />
           ) : null}
-          <ListRow
-            icon="Prohibit"
-            title="Exclude from totals"
-            switchValue={excluded}
-            onSwitchChange={setExcluded}
-          />
+          {side === null ? null : (
+            <ListRow
+              icon="CreditCard"
+              title="On a credit card"
+              switchValue={!!onCard}
+              onSwitchChange={setAnswer}
+            />
+          )}
+          {onCard ? null : (
+            <ListRow
+              icon="Prohibit"
+              title="Exclude from totals"
+              switchValue={excluded}
+              onSwitchChange={setExcluded}
+            />
+          )}
         </ListGroup>
 
         {remember && !correcting ? (
@@ -526,6 +585,8 @@ const styles = StyleSheet.create({
   batch: { flexDirection: "row", alignItems: "center", gap: 10, padding: 14, borderRadius: 16 },
   batchHint: { textAlign: "center" },
   transferHint: { flexDirection: "row", alignItems: "flex-start", gap: 12, padding: 14, borderRadius: 16 },
+  question: { gap: 10 },
+  answers: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   group: {},
   inlineInput: { flex: 1, paddingVertical: 0, paddingHorizontal: 0 },
   scopeBox: { gap: 8, paddingHorizontal: 4 },

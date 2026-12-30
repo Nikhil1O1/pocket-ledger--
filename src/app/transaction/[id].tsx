@@ -70,7 +70,10 @@ function rawFromNumber(n: number): string {
 }
 
 export default function TransactionModal() {
-  const params = useLocalSearchParams<{ id: string }>();
+  // `onCard` and `accountId` preset a new entry added from the Cards tab.
+  const params = useLocalSearchParams<{ id: string; onCard?: string; accountId?: string }>();
+  const presetOnCard = params.onCard === "1";
+  const presetAccountId = params.accountId ?? null;
   const id = params.id;
   const isEdit = id !== "new";
   const router = useRouter();
@@ -93,7 +96,8 @@ export default function TransactionModal() {
   const [note, setNote] = useState("");
   const [excluded, setExcluded] = useState(false);
   const [reimbursement, setReimbursement] = useState(false);
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(presetAccountId);
+  const [onCard, setOnCard] = useState(presetOnCard);
   const [profileId, setProfileId] = useState<string | null>(currentProfileId);
   // Split state is read-only here — the split editor owns it. Kept so changing
   // the amount can warn that the existing shares no longer add up.
@@ -143,6 +147,7 @@ export default function TransactionModal() {
         setExcluded(tx.excluded);
         setReimbursement(tx.reimbursement);
         setAccountId(tx.accountId);
+        setOnCard(tx.onCard);
         setProfileId(tx.profileId);
         originalAmount.current = tx.amount;
         setSplit(
@@ -160,6 +165,7 @@ export default function TransactionModal() {
           excluded: tx.excluded,
           reimbursement: tx.reimbursement,
           accountId: tx.accountId,
+          onCard: tx.onCard,
           profileId: tx.profileId,
         });
         if (tx.source === "AUTO" && tx.rawMessageId) {
@@ -195,8 +201,8 @@ export default function TransactionModal() {
   const selectedAccount = accounts.find((a) => a.id === accountId) ?? null;
   const moreSummary = [
     tagNames.length ? `${tagNames.length} tag${tagNames.length > 1 ? "s" : ""}` : null,
-    excluded ? "Excluded" : null,
-    reimbursement ? "Payback" : null,
+    excluded && !onCard ? "Excluded" : null,
+    reimbursement && !onCard ? "Payback" : null,
     rawSms ? (rawSms.isEmail ? "Email" : "SMS") : null,
   ]
     .filter(Boolean)
@@ -207,7 +213,7 @@ export default function TransactionModal() {
       if (editSnapshot.current == null) return false;
       return (
         editSnapshot.current !==
-        JSON.stringify({ amountRaw, type, categoryId, tagNames, timestamp, note, excluded, reimbursement, accountId, profileId })
+        JSON.stringify({ amountRaw, type, categoryId, tagNames, timestamp, note, excluded, reimbursement, accountId, onCard, profileId })
       );
     }
     return (
@@ -216,10 +222,19 @@ export default function TransactionModal() {
       note.trim() !== "" ||
       excluded ||
       reimbursement ||
-      accountId !== null ||
+      accountId !== presetAccountId ||
+      onCard !== presetOnCard ||
       categoryId !== lastCategoryId
     );
   })();
+
+  const pickAccount = (nextId: string | null) => {
+    setAccountId(nextId);
+    // An account settles the side; without one it stays as it was, and the
+    // switch below appears.
+    const next = accounts.find((a) => a.id === nextId);
+    if (next) setOnCard(next.type === "CREDIT_CARD");
+  };
 
   const close = () => {
     if (!isDirty) {
@@ -274,7 +289,9 @@ export default function TransactionModal() {
       tagNames,
       excluded,
       accountId,
-      reimbursement,
+      // A friend's payback lands in a bank account, never on a card.
+      reimbursement: reimbursement && !onCard,
+      onCard,
     };
     try {
       if (isEdit) await updateTransaction(id, input, { clearSplit });
@@ -305,7 +322,7 @@ export default function TransactionModal() {
             message: `Added ${formatAmount(amount)}`,
             type: "success",
             actionLabel: "Add another",
-            onAction: () => router.push({ pathname: "/transaction/[id]", params: { id: "new" } }),
+            onAction: () => router.push({ pathname: "/transaction/[id]", params }),
           });
         }
       }
@@ -397,7 +414,7 @@ export default function TransactionModal() {
         <SegmentedControl<TxType>
           segments={[
             { label: "Spent", value: "DEBIT" },
-            { label: "Received", value: "CREDIT" },
+            { label: onCard ? "Paid / refund" : "Received", value: "CREDIT" },
           ]}
           value={type}
           onChange={(t) => {
@@ -478,6 +495,15 @@ export default function TransactionModal() {
             chevron
             onPress={() => openSheet(setAccountSheet)}
           />
+          {accountId ? null : (
+            <ListRow
+              icon="CreditCard"
+              title="On a credit card"
+              subtitle="Shows in Cards. Home counts the bill when you pay it."
+              switchValue={onCard}
+              onSwitchChange={setOnCard}
+            />
+          )}
           {profiles.length > 1 ? (
             <ListRow
               icon="UserCircle"
@@ -525,14 +551,17 @@ export default function TransactionModal() {
                   <TagInput bare value={tagNames} onChange={setTagNames} />
                 </View>
               </ListRow>
-              <ListRow
-                icon="Prohibit"
-                title="Exclude from totals"
-                subtitle="Stays in the ledger, left out of spend."
-                switchValue={excluded}
-                onSwitchChange={setExcluded}
-              />
-              {type === "CREDIT" ? (
+              {/* Card entries are in no total, so neither switch means anything there. */}
+              {onCard ? null : (
+                <ListRow
+                  icon="Prohibit"
+                  title="Exclude from totals"
+                  subtitle="Stays in the ledger, left out of spend."
+                  switchValue={excluded}
+                  onSwitchChange={setExcluded}
+                />
+              )}
+              {type === "CREDIT" && !onCard ? (
                 <ListRow
                   icon="HandCoins"
                   title="Someone paying me back"
@@ -616,7 +645,7 @@ export default function TransactionModal() {
         onClose={() => setAccountSheet(false)}
         accounts={accounts}
         selectedId={accountId}
-        onSelect={setAccountId}
+        onSelect={pickAccount}
       />
     </View>
   );

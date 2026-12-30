@@ -46,6 +46,7 @@ export default function SplitScreen() {
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
   const [txLabel, setTxLabel] = useState("");
+  const [onCard, setOnCard] = useState(false);
   const [wasSplit, setWasSplit] = useState(false);
   const [method, setMethod] = useState<SplitMethod>("EQUAL");
   const [rows, setRows] = useState<Row[]>([]);
@@ -66,6 +67,7 @@ export default function SplitScreen() {
 
       setTotal(tx.amount);
       setTxLabel(tx.note?.trim() || tx.categoryName || "Transaction");
+      setOnCard(tx.onCard);
       setWasSplit(splits.length > 0);
       // An existing split reopens in Exact so the saved shares are preserved
       // verbatim; a fresh one starts Equally (the common case).
@@ -419,7 +421,9 @@ export default function SplitScreen() {
         </View>
 
         <Text style={[typography.footnote, styles.hint, { color: colors.textTertiary }]}>
-          Your ledger still shows the full {formatAmount(total)}. Only your share counts toward spending.
+          {onCard
+            ? "Your card bill counts in full when you pay it. What they pay back counts as money in."
+            : `Your ledger still shows the full ${formatAmount(total)}. Only your share counts toward spending.`}
         </Text>
       </ScrollView>
 

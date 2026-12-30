@@ -1,8 +1,8 @@
 import { AppIcon } from "@/components/AppIcon";
 import { format } from "date-fns";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, SectionList, StyleSheet, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, SectionList, StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { TextInput } from "@/components/Text";
 import {
@@ -17,42 +17,26 @@ import {
   MonthSwitcher,
   Screen,
   TxRow,
-  useToast,
 } from "@/components";
 import { listAccounts } from "@/dao/accounts";
-import { getRawMessage, parsedFromMessage } from "@/dao/rawMessages";
-import {
-  createTransaction,
-  deleteTransaction,
-  fetchTransactionsWithTags,
-  setTransactionExcluded,
-  type FetchTxOptions,
-} from "@/dao/transactions";
-import {
-  MapMerchantSheet,
-  type MapTarget,
-} from "@/features/merchant-map/MapMerchantSheet";
-import { ActionSheet } from "@/components/ActionSheet";
+import type { FetchTxOptions } from "@/dao/transactions";
 import { LedgerFilterSheet } from "@/features/ledger/LedgerFilterSheet";
-import { normalizeMerchantName } from "@/ingestion/rules/normalize";
-import { displayMerchant } from "@/lib/merchantName";
-import { formatAmount } from "@/lib/money";
+import { useTxActions } from "@/features/ledger/useTxActions";
+import { useTxPages } from "@/features/ledger/useTxPages";
 import { accountDisplayName } from "@/lib/account";
-import { dayHeaderLabel, dayKey, formatWhen, monthBounds } from "@/lib/date";
-import { haptics } from "@/lib/haptics";
+import { monthBounds } from "@/lib/date";
+import { countedNet } from "@/lib/totals";
 import { useLedgerStore } from "@/store/ledgerStore";
 import { useMetaStore } from "@/store/metaStore";
 import { useTheme } from "@/theme";
-import type { Account, TransactionWithTags, TxType } from "@/types";
+import type { Account, TxType } from "@/types";
 
-const PAGE_SIZE = 50;
 type TypeFilter = "ALL" | TxType;
 
 export default function LedgerScreen() {
   const fab = useFabScroll();
   const { colors } = useTheme();
   const router = useRouter();
-  const toast = useToast();
   const params = useLocalSearchParams<{
     categoryId?: string;
     type?: string;
@@ -64,14 +48,8 @@ export default function LedgerScreen() {
   const refreshKey = useLedgerStore((s) => s.refreshKey);
   const setMonth = useLedgerStore((s) => s.setMonth);
   const stepMonth = useLedgerStore((s) => s.stepMonth);
-  const bumpRefresh = useLedgerStore((s) => s.bumpRefresh);
   const categories = useMetaStore((s) => s.categories);
   const tags = useMetaStore((s) => s.tags);
-
-  const [items, setItems] = useState<TransactionWithTags[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
@@ -80,10 +58,8 @@ export default function LedgerScreen() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [actionTx, setActionTx] = useState<TransactionWithTags | null>(null);
   const [filterSheet, setFilterSheet] = useState(false);
   const [monthSheet, setMonthSheet] = useState(false);
-  const [mapTarget, setMapTarget] = useState<MapTarget | null>(null);
 
   // Deep link from the dashboard (category) or Accounts screen (account).
   useEffect(() => {
@@ -95,7 +71,8 @@ export default function LedgerScreen() {
   }, [params.categoryId, params.accountId, params.type]);
 
   useEffect(() => {
-    listAccounts().then(setAccounts);
+    // Credit cards have their own tab.
+    listAccounts().then((all) => setAccounts(all.filter((a) => a.type !== "CREDIT_CARD")));
   }, [refreshKey]);
 
   useEffect(() => {
@@ -103,165 +80,36 @@ export default function LedgerScreen() {
     return () => clearTimeout(t);
   }, [search]);
 
-  const bounds = useMemo(() => monthBounds(month), [month]);
-
-  const buildOpts = useCallback(
-    (offset: number): FetchTxOptions => ({
-      profileId: profileId ?? undefined,
-      startTs: bounds.start,
-      endTs: bounds.end,
+  const filter = useMemo<FetchTxOptions | null>(() => {
+    if (!profileId) return null;
+    const { start, end } = monthBounds(month);
+    return {
+      profileId,
+      startTs: start,
+      endTs: end,
       type: typeFilter === "ALL" ? undefined : typeFilter,
       categoryId: categoryFilter ?? undefined,
       accountId: accountFilter ?? undefined,
       tagId: tagFilter ?? undefined,
       search: debouncedSearch || undefined,
-      limit: PAGE_SIZE,
-      offset,
-    }),
-    [
-      profileId,
-      bounds,
-      typeFilter,
-      categoryFilter,
-      accountFilter,
-      tagFilter,
-      debouncedSearch,
-    ]
-  );
+      onCard: false,
+    };
+  }, [
+    profileId,
+    month,
+    typeFilter,
+    categoryFilter,
+    accountFilter,
+    tagFilter,
+    debouncedSearch,
+  ]);
 
-  const loadInitial = useCallback(async () => {
-    if (!profileId) return;
-    setLoading(true);
-    const rows = await fetchTransactionsWithTags(buildOpts(0));
-    setItems(rows);
-    setHasMore(rows.length === PAGE_SIZE);
-    setLoading(false);
-  }, [profileId, buildOpts]);
+  // Day nets follow the dashboard's rules, so they add up to the month total.
+  const { sections, loading, loadingMore, loadMore, reload, drop } = useTxPages(filter, countedNet);
+  const actions = useTxActions({ drop, reload });
 
-  useEffect(() => {
-    loadInitial();
-  }, [loadInitial, refreshKey]);
-
-  const loadMore = async () => {
-    if (loadingMore || !hasMore || loading) return;
-    setLoadingMore(true);
-    const rows = await fetchTransactionsWithTags(buildOpts(items.length));
-    setItems((prev) => [...prev, ...rows]);
-    setHasMore(rows.length === PAGE_SIZE);
-    setLoadingMore(false);
-  };
-
-  const sections = useMemo(() => {
-    const map = new Map<string, TransactionWithTags[]>();
-    for (const tx of items) {
-      const k = dayKey(tx.timestamp);
-      const arr = map.get(k) ?? [];
-      arr.push(tx);
-      map.set(k, arr);
-    }
-    return Array.from(map.entries()).map(([k, data]) => ({
-      key: k,
-      title: dayHeaderLabel(data[0].timestamp),
-      // Day net mirrors the dashboard: my share of a split, and paybacks don't
-      // count as income — so day totals still add up to the month total.
-      net: data.reduce((s, t) => {
-        if (t.excluded || t.reimbursement) return s;
-        const mine = t.myShare ?? t.amount;
-        return s + (t.type === "CREDIT" ? mine : -mine);
-      }, 0),
-      data,
-    }));
-  }, [items]);
-
-  const openEdit = (id: string) =>
-    router.push({ pathname: "/transaction/[id]", params: { id } });
   const openAdd = () =>
     router.push({ pathname: "/transaction/[id]", params: { id: "new" } });
-  const openSplit = (id: string) =>
-    router.push({ pathname: "/split/[txId]", params: { txId: id } });
-
-  // Long-press → "Map this merchant". Pull UPI ID / normalized merchant from the
-  // originating SMS when this was an auto row; fall back to the note otherwise.
-  const openMap = async (tx: TransactionWithTags) => {
-    haptics.tick();
-    let upiId: string | null = null;
-    let merchantNorm: string | null = null;
-    let upiClass = null as MapTarget["upiClass"];
-    if (tx.rawMessageId) {
-      const raw = await getRawMessage(tx.rawMessageId);
-      const parsed = raw ? parsedFromMessage(raw) : null;
-      upiId = parsed?.upiId ?? null;
-      merchantNorm = parsed?.merchantNorm ?? null;
-      upiClass = parsed?.upiClass ?? null;
-    }
-    if (!merchantNorm) merchantNorm = normalizeMerchantName(tx.note);
-    if (!merchantNorm && !upiId) {
-      toast({ message: "No merchant to map on this transaction.", type: "info" });
-      return;
-    }
-    const title = [tx.note?.trim() || merchantNorm, upiId].filter(Boolean).join(" · ");
-    setMapTarget({
-      title: title || "Merchant",
-      upiId,
-      upiClass,
-      merchantNorm,
-      categoryId: tx.categoryId,
-      tagNames: tx.tags.map((t) => t.name),
-    });
-  };
-
-  /**
-   * Deleting a split transaction takes its split rows with it (FK cascade), and
-   * Undo re-creates the row under a fresh id — so the shares can't come back.
-   * Ask first when there's a balance riding on it.
-   */
-  const handleDelete = (tx: TransactionWithTags) => {
-    if (tx.splitCount > 0) {
-      Alert.alert(
-        "Delete a split transaction?",
-        `It's split with ${tx.splitCount} ${tx.splitCount === 1 ? "person" : "people"}. Deleting it clears those shares from your balances, and Undo won't bring them back.`,
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Delete", style: "destructive", onPress: () => doDelete(tx) },
-        ]
-      );
-      return;
-    }
-    doDelete(tx);
-  };
-
-  const doDelete = async (tx: TransactionWithTags) => {
-    setItems((prev) => prev.filter((t) => t.id !== tx.id));
-    haptics.warning();
-    try {
-      await deleteTransaction(tx.id);
-      bumpRefresh();
-    } catch {
-      toast({ message: "Couldn’t delete. Try again.", type: "error" });
-      loadInitial();
-      return;
-    }
-    toast({
-      message: "Transaction deleted",
-      actionLabel: "Undo",
-      type: "info",
-      onAction: async () => {
-        await createTransaction({
-          profileId: tx.profileId,
-          categoryId: tx.categoryId,
-          amount: tx.amount,
-          type: tx.type,
-          timestamp: tx.timestamp,
-          note: tx.note,
-          tagNames: tx.tags.map((t) => t.name),
-          excluded: tx.excluded,
-          accountId: tx.accountId,
-          reimbursement: tx.reimbursement,
-        });
-        bumpRefresh();
-      },
-    });
-  };
 
   const filtersActive =
     typeFilter !== "ALL" ||
@@ -275,20 +123,6 @@ export default function LedgerScreen() {
 
   const facetCount =
     (categoryFilter !== null ? 1 : 0) + (accountFilter !== null ? 1 : 0) + (tagFilter !== null ? 1 : 0);
-
-  const toggleExcluded = async (tx: TransactionWithTags) => {
-    await setTransactionExcluded(tx.id, !tx.excluded);
-    haptics.confirm();
-    toast({
-      message: tx.excluded ? "Counted in totals again" : "Excluded from totals",
-      actionLabel: "Undo",
-      onAction: async () => {
-        await setTransactionExcluded(tx.id, tx.excluded);
-        bumpRefresh();
-      },
-    });
-    bumpRefresh();
-  };
 
   const clearFilters = () => {
     setTypeFilter("ALL");
@@ -424,10 +258,10 @@ export default function LedgerScreen() {
           renderItem={({ item }) => (
             <TxRow
               tx={item}
-              onPress={() => openEdit(item.id)}
-              onLongPress={() => setActionTx(item)}
-              onDelete={() => handleDelete(item)}
-              onSplit={() => openSplit(item.id)}
+              onPress={() => actions.edit(item.id)}
+              onLongPress={() => actions.openMenu(item)}
+              onDelete={() => actions.remove(item)}
+              onSplit={() => actions.split(item.id)}
             />
           )}
           renderSectionHeader={({ section }) => (
@@ -466,40 +300,12 @@ export default function LedgerScreen() {
         onAccount={setAccountFilter}
         onTag={setTagFilter}
       />
-      <ActionSheet
-        visible={actionTx !== null}
-        onClose={() => setActionTx(null)}
-        title={actionTx ? displayMerchant(actionTx.note) || "Transaction" : undefined}
-        subtitle={actionTx ? `${formatAmount(actionTx.amount)} · ${formatWhen(actionTx.timestamp)}` : undefined}
-        actions={
-          actionTx
-            ? [
-                { key: "edit", label: "Edit", icon: "PencilSimple", onPress: () => openEdit(actionTx.id) },
-                ...(actionTx.type === "DEBIT"
-                  ? [{ key: "split", label: "Split", icon: "Users", onPress: () => openSplit(actionTx.id) }]
-                  : []),
-                { key: "map", label: "Map merchant", icon: "Storefront", onPress: () => openMap(actionTx) },
-                {
-                  key: "exclude",
-                  label: actionTx.excluded ? "Count in totals" : "Exclude from totals",
-                  icon: actionTx.excluded ? "CheckCircle" : "Prohibit",
-                  onPress: () => toggleExcluded(actionTx),
-                },
-                { key: "delete", label: "Delete", icon: "Trash", destructive: true, onPress: () => handleDelete(actionTx) },
-              ]
-            : []
-        }
-      />
+      {actions.sheets}
       <MonthPickerSheet
         visible={monthSheet}
         onClose={() => setMonthSheet(false)}
         selected={month}
         onSelect={setMonth}
-      />
-      <MapMerchantSheet
-        target={mapTarget}
-        onClose={() => setMapTarget(null)}
-        onSaved={bumpRefresh}
       />
     </Screen>
   );

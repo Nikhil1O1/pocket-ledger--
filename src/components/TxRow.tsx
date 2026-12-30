@@ -32,13 +32,15 @@ export function txRowTitle(tx: TransactionWithTags): string {
 }
 
 /**
- * Meta line: your share (when split) · category (only when a title is shown) ·
- * account · tags.
+ * Meta line: your share (when split) or the part of a payback that counts ·
+ * category (only when a title is shown) · account · tags.
  */
 export function txRowSecondary(tx: TransactionWithTags): string {
   const parts: string[] = [];
   if (tx.splitCount > 0 && tx.myShare !== null) {
     parts.push(`Your share ${formatAmount(tx.myShare)}`);
+  } else if (tx.reimbursement && tx.myShare) {
+    parts.push(`${formatAmount(tx.myShare)} counts`);
   }
   if (tx.note?.trim() && tx.categoryName) parts.push(tx.categoryName);
   if (tx.account) parts.push(accountDisplayName(tx.account));
@@ -50,7 +52,8 @@ export function txRowSecondary(tx: TransactionWithTags): string {
  * Ledger row (design-system.md §5.2).
  * - Tap to open. Long-press opens the menu.
  * - Swipe left to delete, right to split.
- * - Amounts use the text color; income is "+₹" in `positive`. Excluded rows recede.
+ * - Amounts use the text color; income is "+₹" in `positive`. Excluded rows
+ *   recede, but not card entries: they are in no total either way.
  */
 export function TxRow({
   tx,
@@ -63,8 +66,10 @@ export function TxRow({
   const { colors } = useTheme();
   const split = tx.splitCount > 0 && tx.myShare !== null;
   const meta = txRowSecondary(tx);
+  const excluded = tx.excluded && !tx.onCard;
+  const verb = tx.type === "DEBIT" ? "spent" : tx.onCard ? "paid or refunded" : "received";
   // At most one status glyph after the title.
-  const status = tx.excluded
+  const status = excluded
     ? "ban-outline"
     : split
       ? "people-outline"
@@ -87,7 +92,7 @@ export function TxRow({
   const row = (
     <PressScale
       accessibilityRole="button"
-      accessibilityLabel={`${txRowTitle(tx)}, ${tx.type === "CREDIT" ? "received" : "spent"} ${formatAmount(tx.amount)}`}
+      accessibilityLabel={`${txRowTitle(tx)}, ${verb} ${formatAmount(tx.amount)}`}
       onPress={onPress}
       onLongPress={
         onLongPress
@@ -101,13 +106,13 @@ export function TxRow({
       style={[styles.row, { backgroundColor: colors.bg }]}
       pressedStyle={{ backgroundColor: colors.surface }}
     >
-      <View style={tx.excluded ? styles.dim : undefined}>
+      <View style={excluded ? styles.dim : undefined}>
         <CategoryIcon color={tx.categoryColor} icon={tx.categoryIcon} size={40} />
       </View>
       <View style={styles.mid}>
         <View style={styles.titleRow}>
           <Text
-            style={[typography.headline, styles.title, { color: tx.excluded ? colors.textSecondary : colors.text }]}
+            style={[typography.headline, styles.title, { color: excluded ? colors.textSecondary : colors.text }]}
             numberOfLines={1}
           >
             {txRowTitle(tx)}
@@ -121,7 +126,7 @@ export function TxRow({
         ) : null}
       </View>
       <View style={styles.right}>
-        <Amount value={tx.amount} income={tx.type === "CREDIT"} muted={tx.excluded} />
+        <Amount value={tx.amount} income={tx.type === "CREDIT"} muted={excluded} />
         <Text style={[typography.caption, { color: colors.textTertiary }]}>
           {formatTime(tx.timestamp)}
         </Text>

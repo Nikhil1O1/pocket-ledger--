@@ -46,6 +46,7 @@ const SHOTS = [
   { name: "ledger", steps: [tab("Ledger")] },
   { name: "ledger-filters", steps: [tab("Ledger"), tap(/^Filter transactions$/)] },
   { name: "ledger-actions", steps: [tab("Ledger"), longPress(FIRST_TX)] },
+  { name: "cards", steps: [tab("Cards")] },
   { name: "split", steps: [tab("Split")] },
   { name: "person", steps: [tab("Split"), tap(/open split/i)] },
   // The FAB hides after scrolling down, so scroll up first, as a person would.

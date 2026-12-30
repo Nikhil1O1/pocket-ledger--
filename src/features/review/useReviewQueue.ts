@@ -7,7 +7,8 @@ import {
   setStatus,
 } from "@/dao/rawMessages";
 import { createTransaction, deleteTransaction } from "@/dao/transactions";
-import { resolveOrCreateAccount } from "@/dao/accounts";
+import { forgetAccountSide, learnAccountSide, resolveOrCreateAccount } from "@/dao/accounts";
+import { labelCardBill } from "@/dao/cards";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import {
   reinforceRoute,
@@ -149,6 +150,8 @@ export function useReviewQueue() {
       txId: string;
       newAccount: string | null;
       learned: string | null;
+      /** Account whose type this answer set; `undoConfirm` unsets it. */
+      typedAccount: string | null;
     }> => {
       const parsed = parsedFromMessage(message);
       const last4 = parsed?.accountLast4 ?? null;
@@ -156,11 +159,16 @@ export function useReviewQueue() {
       // Attribute to an account (bank from sender + last4), creating it if new.
       let accountId: string | null = null;
       let newAccount: string | null = null;
+      let typedAccount: string | null = null;
       if (last4) {
         const bank = deriveBank(message.sender, await listAllowlist(), message.channel);
         const { id, isNew } = await resolveOrCreateAccount(bank, last4);
         accountId = id;
-        if (isNew) newAccount = `${bank} ••${last4}`;
+        // Both answers to "was this on a credit card?" are kept, so each card
+        // asks once. A bank account's kind is still the user's to set.
+        const settled = !!input.onCard || parsed?.card === "unsure";
+        if (settled && (await learnAccountSide(id, !!input.onCard))) typedAccount = id;
+        if (isNew && !settled) newAccount = `${bank} ••${last4}`;
       }
 
       const txId = await createTransaction(
@@ -174,6 +182,7 @@ export function useReviewQueue() {
         }
       );
       await markCommitted(message.id, txId);
+      await labelCardBill(txId);
 
       const learned = learn ? await applyLearning(learn, input, txId) : null;
 
@@ -184,16 +193,17 @@ export function useReviewQueue() {
       bumpRefresh();
       dequeue(message.id);
       await refreshCount();
-      return { txId, newAccount, learned };
+      return { txId, newAccount, learned, typedAccount };
     },
     [bumpRefresh, refreshCount, reloadTags]
   );
 
   /** Reverses a confirm: deletes the tx and puts the message back to PENDING. */
   const undoConfirm = useCallback(
-    async (message: RawMessage, txId: string) => {
+    async (message: RawMessage, txId: string, typedAccount: string | null) => {
       const parsed = parsedFromMessage(message);
       await deleteTransaction(txId);
+      if (typedAccount) await forgetAccountSide(typedAccount);
       await setStatus(
         message.id,
         "PENDING",

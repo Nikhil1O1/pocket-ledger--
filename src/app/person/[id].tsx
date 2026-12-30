@@ -323,6 +323,7 @@ export default function PersonScreen() {
         personId={person.id}
         personName={person.name}
         outstanding={person.outstanding}
+        hasCardSplits={open.some((l) => l.txOnCard)}
         onSettled={afterSettle}
       />
       <PersonEditorSheet

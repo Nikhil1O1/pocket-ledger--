@@ -129,7 +129,8 @@ export default function SplitTab() {
             {showInfo ? (
               <Animated.View entering={FadeIn.duration(180)}>
                 <Text style={[typography.footnote, styles.info, { color: colors.textTertiary }]}>
-                  Only your own share of a split counts toward your spending.
+                  Only your own share of a split counts toward your spending. A card bill counts in
+                  full, so what people pay back for card purchases counts as money in.
                 </Text>
               </Animated.View>
             ) : null}

@@ -20,6 +20,7 @@ import { PressScale, useToast } from "@/components";
 import { parsedFromMessage } from "@/dao/rawMessages";
 import { ReviewCard, type ReviewCardHandle } from "@/features/review/ReviewCard";
 import { useReviewQueue, type LearnDecision } from "@/features/review/useReviewQueue";
+import { onCardFor } from "@/ingestion/cardSide";
 import { categorize } from "@/ingestion/categorizer";
 import { isSelfTransfer } from "@/ingestion/selfTransfer";
 import { isAggregatorVpa } from "@/ingestion/upiClassifier";
@@ -45,12 +46,18 @@ function payeeKey(m: RawMessage): string | null {
   return null;
 }
 
-/** A sibling's own amount/date/title on top of the reviewed card's category and tags. */
-function inputFor(m: RawMessage, base: TransactionInput): TransactionInput | null {
+/**
+ * A sibling's own amount/date/title/side on top of the reviewed card's category
+ * and tags. null leaves it in the queue: it has no amount, or only the user can
+ * say whether it was a credit card.
+ */
+async function inputFor(m: RawMessage, base: TransactionInput): Promise<TransactionInput | null> {
   const p = parsedFromMessage(m);
-  if (!p?.amount) return null;
+  const onCard = p ? await onCardFor(m, p) : null;
+  if (!p?.amount || onCard === null) return null;
   return {
     ...base,
+    onCard,
     amount: p.amount,
     type: p.type ?? base.type,
     timestamp: resolveOccurredAt(p.occurredAt, m.receivedAt),
@@ -138,7 +145,7 @@ export default function ReviewScreen() {
     run(async () => {
       const msg = current;
       if (!msg) return;
-      const { txId, learned } = await commitOne(msg, input, learn);
+      const { txId, learned, typedAccount } = await commitOne(msg, input, learn);
       haptics.confirm();
       setReviewed((n) => n + 1);
       toast({
@@ -147,7 +154,7 @@ export default function ReviewScreen() {
         type: "success",
         onAction: () => {
           setReviewed((n) => Math.max(0, n - 1));
-          undoConfirm(msg, txId);
+          undoConfirm(msg, txId, typedAccount);
         },
       });
     });
@@ -156,14 +163,14 @@ export default function ReviewScreen() {
     run(async () => {
       const msg = current;
       if (!msg) return;
-      const added: { msg: RawMessage; txId: string }[] = [];
+      const added: { msg: RawMessage; txId: string; typedAccount: string | null }[] = [];
       const first = await commitOne(msg, input, learn);
-      added.push({ msg, txId: first.txId });
+      added.push({ msg, txId: first.txId, typedAccount: first.typedAccount });
       for (const s of sibs) {
-        const i = inputFor(s, input);
+        const i = await inputFor(s, input);
         if (!i) continue;
         const r = await commitOne(s, i);
-        added.push({ msg: s, txId: r.txId });
+        added.push({ msg: s, txId: r.txId, typedAccount: r.typedAccount });
       }
       haptics.confirm();
       setReviewed((n) => n + added.length);
@@ -173,7 +180,7 @@ export default function ReviewScreen() {
         type: "success",
         onAction: async () => {
           setReviewed((n) => Math.max(0, n - added.length));
-          for (const a of added) await undoConfirm(a.msg, a.txId);
+          for (const a of added) await undoConfirm(a.msg, a.txId, a.typedAccount);
         },
       });
     });
@@ -200,12 +207,13 @@ export default function ReviewScreen() {
   /** Add button and right swipe. False when the card can't be added yet. */
   const tryAdd = (): boolean => {
     if (busy) return false;
-    const ok = cardRef.current?.confirm() ?? false;
-    if (!ok) {
+    if (!cardRef.current) return false;
+    const missing = cardRef.current.confirm();
+    if (missing) {
       haptics.reject();
-      toast({ message: "Enter an amount first.", type: "info" });
+      toast({ message: missing, type: "info" });
     }
-    return ok;
+    return !missing;
   };
 
   const position = total - queue.length + 1;
@@ -258,15 +266,13 @@ export default function ReviewScreen() {
           busy={busy}
           onAdd={(msgs) =>
             run(async () => {
+              let added = 0;
               for (const m of msgs) {
                 const p = parsedFromMessage(m);
                 if (!p?.amount || !profileId) continue;
-                const c = await categorize({
-                  upiId: p.upiId ?? null,
-                  upiClass: p.upiClass ?? null,
-                  merchantNorm: p.merchantNorm ?? null,
-                  merchant: p.merchant ?? null,
-                });
+                const onCard = await onCardFor(m, p);
+                if (onCard === null) continue; // the card view asks
+                const c = await categorize(p);
                 const tagNames = c.tagIds
                   .map((id) => tags.find((t) => t.id === id)?.name)
                   .filter((n): n is string => !!n);
@@ -279,11 +285,18 @@ export default function ReviewScreen() {
                   note: p.merchant ?? null,
                   tagNames,
                   excluded: false,
+                  onCard,
                 });
+                added += 1;
               }
-              haptics.confirm();
-              setReviewed((n) => n + msgs.length);
-              toast({ message: `Added ${msgs.length}`, type: "success" });
+              const left = msgs.length - added;
+              if (added) haptics.confirm();
+              else haptics.reject();
+              setReviewed((n) => n + added);
+              toast({
+                message: `Added ${added}${left ? `. ${left} left to check one at a time.` : ""}`,
+                type: left ? "info" : "success",
+              });
             })
           }
           onIgnore={(msgs) =>
@@ -486,6 +499,23 @@ function ReviewList({
   const insets = useSafeAreaInsets();
   const ownName = useAutomationStore((s) => s.ownName);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [askCard, setAskCard] = useState<Set<string>>(new Set());
+
+  // Messages only the user can place; an answer for one settles its card's others.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const ids = new Set<string>();
+      for (const m of queue) {
+        const p = parsedFromMessage(m);
+        if (p && (await onCardFor(m, p)) === null) ids.add(m.id);
+      }
+      if (alive) setAskCard(ids);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [queue]);
   const picked = queue.filter((m) => selected.has(m.id));
   const all = picked.length === queue.length && queue.length > 0;
 
@@ -550,6 +580,9 @@ function ReviewList({
                   {formatShortDate(resolveOccurredAt(p?.occurredAt, item.receivedAt))}
                   {isSelfTransfer(p, ownName) ? (
                     <Text style={{ color: colors.caution }}> · Own transfer?</Text>
+                  ) : null}
+                  {askCard.has(item.id) ? (
+                    <Text style={{ color: colors.caution }}> · Credit card?</Text>
                   ) : null}
                 </Text>
               </View>
