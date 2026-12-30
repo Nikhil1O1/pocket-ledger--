@@ -10,11 +10,19 @@ import type { CategorySpend, MonthlyTotals } from "@/types";
 const MY_SHARE = "COALESCE(t.my_share, t.amount)";
 
 /**
- * Rows that count toward totals: not manually excluded, and not a reimbursement
- * (someone paying back their share of a split isn't income — the expense was
- * already reduced to my share, so counting the payback would double it).
+ * Rows that count toward totals:
+ *  - not manually excluded;
+ *  - on the bank side: a card's money counts once, as the bank debit that pays
+ *    the bill, never as the purchase or the payment the card received;
+ *  - not a reimbursement (someone paying back their share of a split isn't
+ *    income — the expense was already reduced to my share, so counting the
+ *    payback would double it). The part of a payback that repaid card purchases
+ *    (its `my_share`) does count, since their bill counts in full.
+ *
+ * `countedNet` in lib/totals.ts is the same rule for rows already loaded.
  */
-const COUNTED = "t.excluded = 0 AND t.reimbursement = 0";
+const COUNTED =
+  "t.excluded = 0 AND t.on_card = 0 AND (t.reimbursement = 0 OR t.my_share > 0)";
 
 /** Income (CREDIT), expense (DEBIT) and net for a profile within [startTs, endTs). */
 export async function getMonthlyTotals(

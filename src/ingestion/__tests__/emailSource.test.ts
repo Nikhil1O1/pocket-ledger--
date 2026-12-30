@@ -160,7 +160,7 @@ describe("emailImapSource", () => {
     const seeded = raw
       .prepare("SELECT COUNT(*) AS n FROM parsing_rules WHERE channel = 'EMAIL' AND source = 'SEED'")
       .get() as { n: number };
-    expect(seeded.n).toBe(17);
+    expect(seeded.n).toBe(19);
   });
 
   it("throttles foreground syncs to one a minute unless Sync now is pressed", async () => {

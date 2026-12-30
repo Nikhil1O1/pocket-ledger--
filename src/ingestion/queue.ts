@@ -1,3 +1,4 @@
+import { learnAccountSide } from "@/dao/accounts";
 import { loadMatchCandidates } from "@/dao/matchCandidates";
 import { getDefaultProfile } from "@/dao/profiles";
 import {
@@ -15,6 +16,7 @@ import { fillTransactionGaps } from "@/dao/transactions";
 import { resolveOccurredAt } from "@/lib/date";
 import { accountIdFor, autoCommitParsed, noteFor } from "./autoCommit";
 import { isAutoCommittable } from "./autoCommitRules";
+import { onCardFor } from "./cardSide";
 import { categorize, type CategorizeResult } from "./categorizer";
 import { channelOfSource } from "./channel";
 import { isNeedApprovalEnabled } from "./config";
@@ -34,8 +36,8 @@ import type { Channel, IngestionSourceId, ParsedMessage, RawMessage, SenderAllow
  * payment by SMS and email) becomes DUPLICATE and fills the other's gaps.
  * Everything else is staged as PENDING; when "Need approval" is OFF, a message
  * carrying all required fields (see isAutoCommittable) is then committed
- * straight to the ledger. Ambiguous matches and commit failures stay PENDING
- * for the Review Popup.
+ * straight to the ledger. Ambiguous matches, card messages that don't say
+ * credit or debit, and commit failures stay PENDING for the Review Popup.
  */
 
 /** The fields of a message the pipeline reads, stored or incoming. */
@@ -124,6 +126,7 @@ async function classify(m: PipelineMessage, ctx: PipelineContext): Promise<Outco
       ref: parsed.ref,
       upiId: parsed.upiId,
       merchantNorm: parsed.merchantNorm,
+      card: parsed.card ?? null,
     };
     const decision = decideMatch(subject, await loadMatchCandidates(subject, m.id));
     switch (decision.kind) {
@@ -154,7 +157,12 @@ async function absorbDuplicate(
       ref: o.parsed.ref,
       accountLast4: o.parsed.accountLast4,
       note: noteFor(o.parsed, o.cat),
-      resolveAccountId: () => accountIdFor(m.channel, m.sender, o.parsed.accountLast4),
+      onCard: o.parsed.card === "card",
+      resolveAccountId: async () => {
+        const accountId = await accountIdFor(m.channel, m.sender, o.parsed.accountLast4);
+        if (accountId && o.parsed.card === "card") await learnAccountSide(accountId, true);
+        return accountId;
+      },
     });
     return;
   }
@@ -172,6 +180,7 @@ async function absorbDuplicate(
   }
 }
 
+/** Commits a message whose side is known. False leaves it for review. */
 async function tryAutoCommit(
   m: Pick<PipelineMessage, "id" | "channel" | "sender" | "receivedAt">,
   parsed: ParsedMessage,
@@ -180,11 +189,14 @@ async function tryAutoCommit(
   profileId: string
 ): Promise<boolean> {
   try {
+    const onCard = await onCardFor(m, parsed);
+    if (onCard === null) return false;
     await autoCommitParsed(
       { id: m.id, channel: m.channel, sender: m.sender, receivedAt: m.receivedAt, confidence },
       parsed,
       cat,
-      profileId
+      profileId,
+      onCard
     );
     return true;
   } catch (e) {

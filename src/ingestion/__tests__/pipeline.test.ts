@@ -294,7 +294,7 @@ describe("with the seeded email rules (phase 3)", () => {
       }))
     );
     const statusOf = (file: string) => msg(`f${all.findIndex((f) => f.file === file)}`).status;
-    const rejected = all.filter((f) => f.template.startsWith("NEG-") || ["S5", "S6", "I3"].includes(f.template));
+    const rejected = all.filter((f) => f.template.startsWith("NEG-") || f.template === "S6");
     for (const f of all) {
       expect([f.file, statusOf(f.file)]).toEqual([f.file, rejected.includes(f) ? "IGNORED" : "PENDING"]);
     }

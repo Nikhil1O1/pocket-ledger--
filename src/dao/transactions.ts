@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { CARDS_NOTICE_KEY } from "@/db/cardBackfill";
 import { getDb } from "@/db/client";
 import { newId } from "@/lib/id";
 import { normalizeRef } from "@/ingestion/matchExisting";
@@ -30,6 +31,7 @@ interface TxJoinRow {
   account_id: string | null;
   my_share: number | null;
   reimbursement: number;
+  on_card: number;
   split_count: number;
   category_name: string | null;
   category_color: string | null;
@@ -44,7 +46,7 @@ const SELECT_TX = `
   SELECT t.id, t.profile_id, t.category_id, t.amount, t.type, t.timestamp,
          t.note, t.created_at, t.updated_at, t.excluded,
          t.source, t.raw_message_id, t.confidence, t.account_last4, t.account_id,
-         t.my_share, t.reimbursement,
+         t.my_share, t.reimbursement, t.on_card,
          (SELECT COUNT(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
          c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
          a.bank AS acc_bank, a.last4 AS acc_last4, a.type AS acc_type, a.label AS acc_label
@@ -70,6 +72,7 @@ const mapTx = (r: TxJoinRow, tags: Tag[]): TransactionWithTags => ({
   accountId: r.account_id,
   myShare: r.my_share,
   reimbursement: r.reimbursement === 1,
+  onCard: r.on_card === 1,
   splitCount: r.split_count,
   categoryName: r.category_name,
   categoryColor: r.category_color,
@@ -96,8 +99,11 @@ export interface FetchTxOptions {
   type?: TxType;
   /** Substring match over `note`. */
   search?: string;
-  accountId?: string;
+  /** null = entries with no account. */
+  accountId?: string | null;
   tagId?: string;
+  /** true = card side only, false = bank side only; omit for both. */
+  onCard?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -129,9 +135,15 @@ export async function fetchTransactionsWithTags(
     where.push("t.type = ?");
     params.push(opts.type);
   }
-  if (opts.accountId) {
+  if (opts.accountId === null) {
+    where.push("t.account_id IS NULL");
+  } else if (opts.accountId) {
     where.push("t.account_id = ?");
     params.push(opts.accountId);
+  }
+  if (opts.onCard !== undefined) {
+    where.push("t.on_card = ?");
+    params.push(opts.onCard ? 1 : 0);
   }
   if (opts.search && opts.search.trim()) {
     where.push("t.note LIKE ? ESCAPE '\\'");
@@ -190,8 +202,8 @@ export async function createTransaction(
     await db.runAsync(
       `INSERT INTO transactions
          (id, profile_id, category_id, amount, type, timestamp, note, created_at, updated_at,
-          source, raw_message_id, confidence, account_last4, excluded, account_id, reimbursement, ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          source, raw_message_id, confidence, account_last4, excluded, account_id, reimbursement, on_card, ref)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.profileId,
@@ -209,6 +221,7 @@ export async function createTransaction(
         input.excluded ? 1 : 0,
         input.accountId ?? null,
         input.reimbursement ? 1 : 0,
+        input.onCard ? 1 : 0,
         normalizeRef(meta.ref),
       ]
     );
@@ -238,7 +251,7 @@ export async function updateTransaction(
       `UPDATE transactions
           SET profile_id = ?, category_id = ?, amount = ?, type = ?,
               timestamp = ?, note = ?, excluded = ?, account_id = ?,
-              reimbursement = ?, updated_at = ?
+              reimbursement = ?, on_card = ?, updated_at = ?
         WHERE id = ?`,
       [
         input.profileId,
@@ -250,9 +263,19 @@ export async function updateTransaction(
         input.excluded ? 1 : 0,
         input.accountId ?? null,
         input.reimbursement ? 1 : 0,
+        input.onCard ? 1 : 0,
         now,
         id,
       ]
+    );
+    // An unsplit entry keeps a share only as a payback (the part that repaid
+    // card purchases), and never more than the new amount.
+    await db.runAsync(
+      `UPDATE transactions
+          SET my_share = CASE WHEN reimbursement = 1 THEN MIN(my_share, amount) END
+        WHERE id = ? AND my_share IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)`,
+      [id]
     );
     if (opts.clearSplit) {
       await db.runAsync(
@@ -287,8 +310,8 @@ export async function deleteTransaction(id: string): Promise<void> {
 
 /**
  * Deletes all transactions, tags, splits, and captured SMS (keeps profiles,
- * categories, people, and automation settings), then reclaims the freed disk
- * space.
+ * categories, people, accounts, and automation settings), clears what cards
+ * owed before tracking, then reclaims the freed disk space.
  *
  * SQLite never shrinks the file on its own — deleted rows just become reusable
  * free pages, and the deletes themselves first grow the WAL, so the on-disk
@@ -304,6 +327,8 @@ export async function wipeAllData(): Promise<void> {
     await db.runAsync("DELETE FROM transactions");
     await db.runAsync("DELETE FROM tags");
     await db.runAsync("DELETE FROM raw_messages");
+    await db.runAsync("UPDATE accounts SET opening_due = 0");
+    await db.runAsync("DELETE FROM app_kv WHERE key = ?", [CARDS_NOTICE_KEY]);
   });
   await db.execAsync("VACUUM;");
   await db.execAsync("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -315,6 +340,10 @@ export async function wipeAllData(): Promise<void> {
  * or an earlier message provided is ever overwritten. The account resolver
  * runs only when the transaction has no account, so no stray account is
  * created for a payment that already has one.
+ *
+ * `onCard` is set when the later message is certainly a credit card's. It moves
+ * a transaction that has no account to the card side: a payment gateway's SMS
+ * can't say that a card paid. With an account, the side is already settled.
  */
 export async function fillTransactionGaps(
   id: string,
@@ -322,6 +351,7 @@ export async function fillTransactionGaps(
     ref?: string | null;
     accountLast4?: string | null;
     note?: string | null;
+    onCard?: boolean;
     resolveAccountId?: () => Promise<string | null>;
   }
 ): Promise<void> {
@@ -340,12 +370,14 @@ export async function fillTransactionGaps(
         SET ref           = COALESCE(ref, ?),
             account_last4 = COALESCE(account_last4, ?),
             account_id    = COALESCE(account_id, ?),
+            on_card       = CASE WHEN ? THEN 1 ELSE on_card END,
             note          = CASE WHEN note IS NULL OR TRIM(note) = '' THEN ? ELSE note END
       WHERE id = ?`,
     [
       normalizeRef(gaps.ref),
       gaps.accountLast4 ?? null,
       accountId,
+      row.account_id == null && gaps.onCard ? 1 : 0,
       gaps.note?.trim() || null,
       id,
     ]

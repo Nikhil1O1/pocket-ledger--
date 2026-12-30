@@ -292,3 +292,21 @@ export const SCHEMA_V8_TX_REF = `
 ALTER TABLE transactions ADD COLUMN ref TEXT;
 CREATE INDEX IF NOT EXISTS idx_tx_ref ON transactions(ref) WHERE ref IS NOT NULL;
 `;
+
+/**
+ * v9 — credit cards kept apart from bank money.
+ *
+ * `on_card` puts a transaction on the card side (purchases, refunds and
+ * payments received by the card): only the Cards tab reads those, while Home
+ * and Ledger read the rest. It is stored rather than derived from the account,
+ * because deleting an account unlinks its transactions, which would drop them
+ * back into Home.
+ *
+ * `opening_due` is what a card already owed before the app started tracking it.
+ */
+export const SCHEMA_V9_ON_CARD = `
+ALTER TABLE transactions ADD COLUMN on_card INTEGER NOT NULL DEFAULT 0;
+`;
+export const SCHEMA_V9_OPENING_DUE = `
+ALTER TABLE accounts ADD COLUMN opening_due REAL NOT NULL DEFAULT 0;
+`;

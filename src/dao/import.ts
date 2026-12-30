@@ -63,7 +63,8 @@ async function resolveCategoryId(
  * DB transaction. Categories are matched case-insensitively and created on
  * demand; tags are find-or-created and linked. Duplicates are detected by
  * source id (app backups) or a timestamp+amount+type+note key — both against
- * existing rows and earlier rows in the same file. Accounts are not imported.
+ * existing rows and earlier rows in the same file. Accounts are not imported, so
+ * card entries arrive in the Cards tab with no card set.
  */
 export async function importTransactions(
   rows: ImportRow[],
@@ -116,8 +117,8 @@ export async function importTransactions(
       await db.runAsync(
         `INSERT INTO transactions
            (id, profile_id, category_id, amount, type, timestamp, note, created_at, updated_at,
-            source, raw_message_id, confidence, account_last4, excluded, account_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'MANUAL', NULL, NULL, NULL, ?, NULL)`,
+            source, raw_message_id, confidence, account_last4, excluded, account_id, on_card)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'MANUAL', NULL, NULL, NULL, ?, NULL, ?)`,
         [
           id,
           profileId,
@@ -129,6 +130,7 @@ export async function importTransactions(
           now,
           now,
           row.excluded ? 1 : 0,
+          row.onCard ? 1 : 0,
         ]
       );
 

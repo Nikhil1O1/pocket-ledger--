@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { backfillCardSide } from "./cardBackfill";
 import {
   SCHEMA_V1,
   SCHEMA_V2,
@@ -11,6 +12,8 @@ import {
   SCHEMA_V8_RAW_MESSAGES,
   SCHEMA_V8_RULES_CHANNEL,
   SCHEMA_V8_TX_REF,
+  SCHEMA_V9_ON_CARD,
+  SCHEMA_V9_OPENING_DUE,
 } from "./schema.sql";
 
 /**
@@ -115,6 +118,21 @@ const MIGRATIONS: Migration[] = [
       if (!(await columnExists(db, "transactions", "ref"))) {
         await db.execAsync(SCHEMA_V8_TX_REF);
       }
+    },
+  },
+  {
+    // v9: credit cards apart from bank money (transactions.on_card,
+    // accounts.opening_due), and past card entries moved to the card side. A
+    // restored older backup takes the same step.
+    version: 9,
+    up: async (db) => {
+      if (!(await columnExists(db, "transactions", "on_card"))) {
+        await db.execAsync(SCHEMA_V9_ON_CARD);
+      }
+      if (!(await columnExists(db, "accounts", "opening_due"))) {
+        await db.execAsync(SCHEMA_V9_OPENING_DUE);
+      }
+      await backfillCardSide(db);
     },
   },
 ];

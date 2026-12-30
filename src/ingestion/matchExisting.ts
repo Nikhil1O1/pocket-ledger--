@@ -1,4 +1,4 @@
-import type { Channel, ParsedMessage, TxType } from "@/types";
+import type { CardSignal, Channel, ParsedMessage, TxType } from "@/types";
 
 /**
  * Cross-channel dedup. The same payment can now arrive as a bank SMS (over
@@ -15,6 +15,10 @@ import type { Channel, ParsedMessage, TxType } from "@/types";
  *    - Two SMS merge only from *different* senders within 90 s (the bank's SMS
  *      plus a UPI app's SMS). A second identical SMS from the same sender is a
  *      second payment.
+ *  - **A payment received by a credit card** is reported by the bank's SMS, its
+ *    email and CRED, hours or days apart. Different senders with the same amount
+ *    and the same card within 3 days merge; if a message doesn't name the card,
+ *    the user decides. It never merges with money received by a bank account.
  *
  * Pure: the DB layer (`dao/matchCandidates`) loads the candidates, this
  * decides. See plan/features/email-phase1.md §3.5.
@@ -28,8 +32,10 @@ export const REF_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 export const FAST_WINDOW_MS = 90 * 1000;
 /** Emails can trail the payment by many minutes. */
 export const EMAIL_WINDOW_MS = 30 * 60 * 1000;
+/** A card's "payment received" by SMS, by email and from CRED. */
+export const CARD_PAYMENT_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 /** The widest window any check uses (what the DB layer must load). */
-export const MAX_WINDOW_MS = REF_WINDOW_MS;
+export const MAX_WINDOW_MS = Math.max(REF_WINDOW_MS, CARD_PAYMENT_WINDOW_MS);
 
 /** A message already attached to a candidate. */
 export interface SeenMessage {
@@ -48,6 +54,8 @@ export interface MatchSubject {
   ref: string | null;
   upiId: string | null;
   merchantNorm: string | null;
+  /** Credit card or bank side; null when unknown. */
+  card: CardSignal | null;
 }
 
 export interface MatchCandidate {
@@ -62,6 +70,7 @@ export interface MatchCandidate {
   ref: string | null;
   upiId: string | null;
   merchantNorm: string | null;
+  card: CardSignal | null;
   /** Every message already linked to the candidate (its primary included). */
   seen: SeenMessage[];
 }
@@ -125,8 +134,23 @@ function alreadyCovered(s: MatchSubject, c: MatchCandidate): boolean {
   return c.seen.some((m) => senderKey(m.channel, m.sender) === key);
 }
 
+/** A payment or refund on a credit card. */
+const isCardCredit = (m: MatchSubject | MatchCandidate): boolean =>
+  m.type === "CREDIT" && m.card === "card";
+
+/**
+ * Money received by a card and money received by a bank account are never the
+ * same event. Debits aren't compared this way: a payment gateway's SMS reads
+ * like a bank one, yet can be the same purchase as the card's alert.
+ */
+function creditSidesConflict(s: MatchSubject, c: MatchCandidate): boolean {
+  if (s.type !== "CREDIT" || !bothSet(s.card, c.card)) return false;
+  return (s.card === "card" && c.card === "bank") || (s.card === "bank" && c.card === "card");
+}
+
 function fuzzyEligible(s: MatchSubject, c: MatchCandidate): boolean {
   if (!sameAmount(s.amount, c.amount) || s.type !== c.type) return false;
+  if (creditSidesConflict(s, c)) return false;
   if (Math.abs(s.time - c.time) > windowFor(s.channel, c.channel)) return false;
   // Different accounts are different payments; a missing last4 is unknown.
   if (bothSet(s.last4, c.last4) && s.last4 !== c.last4) return false;
@@ -137,6 +161,17 @@ function fuzzyEligible(s: MatchSubject, c: MatchCandidate): boolean {
   // is a second payment (two ₹20 teas, 10 min apart), never merged on looks.
   if (alreadyCovered(s, c)) return false;
   return true;
+}
+
+/** The same card payment reported by another sender, up to 3 days apart. */
+function cardPaymentEligible(s: MatchSubject, c: MatchCandidate): boolean {
+  if (!isCardCredit(s) || !isCardCredit(c) || !sameAmount(s.amount, c.amount)) return false;
+  if (Math.abs(s.time - c.time) > CARD_PAYMENT_WINDOW_MS) return false;
+  if (bothSet(s.last4, c.last4) && s.last4 !== c.last4) return false;
+  if (refsConflict(s, c)) return false;
+  // Two reports from one sender are two payments, whatever the channel.
+  const key = senderKey(s.channel, s.sender);
+  return !c.seen.some((m) => senderKey(m.channel, m.sender) === key);
 }
 
 const byCloseness = (s: MatchSubject) => (a: MatchCandidate, b: MatchCandidate) =>
@@ -165,7 +200,7 @@ export function decideMatch(
 
   // 2. Fuzzy: amount + type + time window + compatible account/ref/payee.
   const fuzzy = candidates.filter((c) => fuzzyEligible(subject, c));
-  if (fuzzy.length === 0) return { kind: "none" };
+  if (fuzzy.length === 0) return decideCardPayment(subject, candidates);
   if (fuzzy.length === 1) return { kind: fuzzy[0].kind, id: fuzzy[0].id, by: "fuzzy" };
 
   // 3. Several: prefer a confirmed same account, then the same payee.
@@ -178,10 +213,26 @@ export function decideMatch(
 }
 
 /**
+ * Last check, for a card payment outside the short windows. Digits that agree
+ * settle it (the closest one, if the card was paid twice); a missing card
+ * number on either side leaves it to the user.
+ */
+function decideCardPayment(subject: MatchSubject, candidates: MatchCandidate[]): MatchDecision {
+  const same = candidates
+    .filter((c) => cardPaymentEligible(subject, c))
+    .sort(byCloseness(subject));
+  const sure = same.find((c) => bothSet(subject.last4, c.last4));
+  if (sure) return { kind: sure.kind, id: sure.id, by: "fuzzy" };
+  if (same.length) return { kind: "ambiguous", ids: same.map((c) => c.id) };
+  return { kind: "none" };
+}
+
+/**
  * Merges a duplicate's parsed fields into the primary's, filling only what the
  * primary lacks (an SMS with no payee picks up the email's). Amount and type
  * are equal by construction. A UPI ID travels with its class, a merchant with
- * its routing key. Returns null when nothing changed.
+ * its routing key. A message that is certainly a credit card's settles one that
+ * wasn't. Returns null when nothing changed.
  */
 export function fillParsedGaps(
   primary: ParsedMessage,
@@ -197,6 +248,10 @@ export function fillParsedGaps(
   if (!out.upiId && extra.upiId) {
     out.upiId = extra.upiId;
     out.upiClass = extra.upiClass;
+    changed = true;
+  }
+  if (extra.card === "card" && out.card !== "card") {
+    out.card = "card";
     changed = true;
   }
   for (const key of ["accountLast4", "ref", "occurredAt"] as const) {

@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { CARDS_NOTICE_KEY } from "@/db/cardBackfill";
 import { LATEST_VERSION, migrate } from "@/db/migrations";
 import {
   SCHEMA_V1,
@@ -8,6 +9,10 @@ import {
   SCHEMA_V5,
   SCHEMA_V6,
   SCHEMA_V7,
+  SCHEMA_V8_ALLOWLIST_CHANNEL,
+  SCHEMA_V8_RAW_MESSAGES,
+  SCHEMA_V8_RULES_CHANNEL,
+  SCHEMA_V8_TX_REF,
 } from "@/db/schema.sql";
 import { openNodeDb as open, type NodeDb } from "./nodeSqlite";
 
@@ -33,13 +38,70 @@ function seedV7(raw: NodeDb): void {
   `);
 }
 
+/** A v8 database with one entry per way a past card entry can be told apart. */
+function seedV8(raw: NodeDb): void {
+  for (const sql of [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]) {
+    raw.exec(sql);
+  }
+  raw.exec("PRAGMA foreign_keys = OFF");
+  for (const sql of [
+    SCHEMA_V8_RAW_MESSAGES,
+    SCHEMA_V8_ALLOWLIST_CHANNEL,
+    SCHEMA_V8_RULES_CHANNEL,
+    SCHEMA_V8_TX_REF,
+  ]) {
+    raw.exec(sql);
+  }
+  raw.exec("PRAGMA foreign_keys = ON; PRAGMA user_version = 8");
+  raw.exec(`
+    INSERT INTO profiles (id, name, is_default, created_at) VALUES ('p1', 'Me', 1, 0);
+    INSERT INTO accounts (id, bank, bank_key, last4, type, created_at) VALUES
+      ('icici', 'ICICI Bank', 'icici bank', '7777', NULL, 0),
+      ('hdfc', 'HDFC Bank', 'hdfc bank', '4321', NULL, 0),
+      ('fed', 'Federal Bank', 'federal bank', '3456', NULL, 0),
+      ('typed', 'Axis Bank', 'axis bank', '0818', 'CREDIT_CARD', 0),
+      ('wallet', 'SBI', 'sbi', '1234', 'WALLET', 0);
+  `);
+  const tx = (id: string, account: string | null, over = "'DEBIT', 0") =>
+    raw.exec(`INSERT INTO transactions
+      (id, profile_id, amount, type, excluded, timestamp, created_at, updated_at, source, account_id)
+      VALUES ('${id}', 'p1', 100, ${over}, 1000, 1000, 1000, 'AUTO', ${account ? `'${account}'` : "NULL"})`);
+  const message = (id: string, rule: string, body: string, txId: string, status = "COMMITTED") => {
+    raw.exec(`INSERT INTO raw_messages
+      (id, source, sender, body, received_at, hash, status, matched_rule, transaction_id, created_at)
+      VALUES ('${id}', 'sms-on-open', 'X', '${body}', 1000, 'h-${id}', '${status}', '${rule}', '${txId}', 1000)`);
+    if (status === "COMMITTED") raw.exec(`UPDATE transactions SET raw_message_id = '${id}' WHERE id = '${txId}'`);
+  };
+
+  tx("card-rule", "icici");
+  message("m1", "icici-card-spent-v1", "INR 100 spent using ICICI Bank Card XX7777", "card-rule");
+  tx("payment", "icici", "'CREDIT', 1");
+  message("m2", "icici-cc-payment-received-v1", "Payment of Rs 100 has been received", "payment");
+  tx("same-account", "icici"); // added by hand on the same card
+  tx("mixed-credit", null);
+  message("m3", "federal-card-spend-v1", "spent on your Federal Bank Credit Card XX9747", "mixed-credit");
+  tx("mixed-debit", "fed");
+  message("m4", "federal-card-spend-v1", "spent on your Federal Bank Debit Card XX3456. Avl limit INR 1", "mixed-debit");
+  tx("mixed-unsure", "hdfc");
+  message("m5", "hdfc-card-spent-v1", "Spent Rs.100 On HDFC Bank Card 4321 At ZOMATO", "mixed-unsure");
+  tx("typed-account", "typed");
+  tx("typed-otherwise", "wallet");
+  message("m6", "sbi-credit-card-spend-v1", "spent on your SBI Credit Card ending 1234", "typed-otherwise");
+  tx("gateway", null); // the gateway's SMS came first, the card's was its duplicate
+  message("m7", "upi-generic-v1", "Rs.100 paid to SHOP", "gateway");
+  message("m8", "axis-cc-spend-v1", "Spent INR 100 Axis Bank Card no. XX0818", "gateway", "DUPLICATE");
+  tx("bank-debit", null);
+  message("m9", "hdfc-upi-sent-v1", "Sent Rs.100 From HDFC Bank A/C *6789 To CRED Club", "bank-debit");
+  tx("by-hand", null);
+}
+
 describe("migrate", () => {
   it("builds a fresh database up to the latest version", async () => {
     const { raw, db } = open();
     await migrate(db);
     const v = raw.prepare("PRAGMA user_version").get() as { user_version: number };
     expect(v.user_version).toBe(LATEST_VERSION);
-    expect(LATEST_VERSION).toBe(8);
+    expect(LATEST_VERSION).toBe(9);
     const cols = all(raw, "PRAGMA table_info(raw_messages)").map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["channel", "subject", "duplicate_of"]));
   });
@@ -90,5 +152,74 @@ describe("migrate", () => {
     await migrate(db);
     await migrate(db);
     expect(all(raw, "SELECT COUNT(*) AS n FROM raw_messages")).toEqual([{ n: 2 }]);
+  });
+});
+
+describe("v8 → v9: past card entries", () => {
+  const CARD_SIDE = [
+    "card-rule",
+    "gateway",
+    "mixed-credit",
+    "payment",
+    "same-account",
+    "typed-account",
+    "typed-otherwise",
+  ];
+  const cardSide = (raw: NodeDb) =>
+    all(raw, "SELECT id FROM transactions WHERE on_card = 1 ORDER BY id").map((r) => r.id);
+
+  it("moves what is certainly a credit card's, and nothing else", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    await migrate(db);
+    expect(cardSide(raw)).toEqual(CARD_SIDE);
+    // Still on the bank side: a debit card, a card that doesn't say, a bank debit.
+    expect(
+      all(raw, "SELECT id FROM transactions WHERE on_card = 0 ORDER BY id").map((r) => r.id)
+    ).toEqual(["bank-debit", "by-hand", "mixed-debit", "mixed-unsure"]);
+  });
+
+  it("types only the accounts it is sure of and that had no type", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    await migrate(db);
+    expect(all(raw, "SELECT id, type, opening_due FROM accounts ORDER BY id")).toEqual([
+      { id: "fed", type: null, opening_due: 0 },
+      { id: "hdfc", type: null, opening_due: 0 },
+      { id: "icici", type: "CREDIT_CARD", opening_due: 0 },
+      { id: "typed", type: "CREDIT_CARD", opening_due: 0 },
+      { id: "wallet", type: "WALLET", opening_due: 0 },
+    ]);
+  });
+
+  it("keeps the message links and what was excluded, and counts the move", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    const links = "SELECT id, raw_message_id, excluded FROM transactions ORDER BY id";
+    const messages = "SELECT id, status, transaction_id FROM raw_messages ORDER BY id";
+    const before = [all(raw, links), all(raw, messages)];
+    await migrate(db);
+    expect([all(raw, links), all(raw, messages)]).toEqual(before);
+    expect(all(raw, "PRAGMA foreign_key_check")).toEqual([]);
+    expect(all(raw, `SELECT value FROM app_kv WHERE key = '${CARDS_NOTICE_KEY}'`)).toEqual([
+      { value: String(CARD_SIDE.length) },
+    ]);
+  });
+
+  it("changes nothing when it runs again", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    await migrate(db);
+    // Even if the version was never written, as after a crash.
+    raw.exec("PRAGMA user_version = 8");
+    await migrate(db);
+    expect(cardSide(raw)).toEqual(CARD_SIDE);
+    expect(all(raw, "SELECT COUNT(*) AS n FROM accounts WHERE type = 'CREDIT_CARD'")).toEqual([{ n: 2 }]);
+  });
+
+  it("has nothing to announce on a fresh database", async () => {
+    const { raw, db } = open();
+    await migrate(db);
+    expect(all(raw, "SELECT key FROM app_kv")).toEqual([]);
   });
 });

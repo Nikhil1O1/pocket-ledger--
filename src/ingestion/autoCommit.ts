@@ -1,4 +1,5 @@
-import { resolveOrCreateAccount } from "@/dao/accounts";
+import { learnAccountSide, resolveOrCreateAccount } from "@/dao/accounts";
+import { labelCardBill } from "@/dao/cards";
 import { markCommitted } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import { getTagNamesByIds } from "@/dao/tags";
@@ -43,19 +44,22 @@ export async function accountIdFor(
  * same path the Review card's confirm takes (account attribution, category/tags
  * from the matched route), minus the UI and opt-in learning. Callers must have
  * checked `isAutoCommittable` and run the duplicate matcher first (processBatch
- * does both). Returns the new transaction id.
+ * does both). `onCard` is the side `onCardFor` worked out; an unknown side is
+ * never auto-committed. Returns the new transaction id.
  */
 export async function autoCommitParsed(
   msg: AutoCommitInput,
   parsed: ParsedMessage,
   cat: CategorizeResult,
-  profileId: string
+  profileId: string,
+  onCard: boolean
 ): Promise<string> {
   const amount = parsed.amount as number;
   const type = parsed.type as "DEBIT" | "CREDIT";
   const last4 = parsed.accountLast4 ?? null;
   const timestamp = resolveOccurredAt(parsed.occurredAt, msg.receivedAt);
   const accountId = await accountIdFor(msg.channel, msg.sender, last4);
+  if (accountId && onCard) await learnAccountSide(accountId, true);
   const tagNames = await getTagNamesByIds(cat.tagIds);
 
   const txId = await createTransaction(
@@ -68,6 +72,7 @@ export async function autoCommitParsed(
       note: noteFor(parsed, cat),
       tagNames,
       accountId,
+      onCard,
     },
     {
       source: "AUTO",
@@ -78,5 +83,6 @@ export async function autoCommitParsed(
     }
   );
   await markCommitted(msg.id, txId);
+  await labelCardBill(txId);
   return txId;
 }

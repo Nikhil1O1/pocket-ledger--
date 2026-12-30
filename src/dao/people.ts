@@ -178,10 +178,11 @@ export async function deletePersonAndRebalance(id: string): Promise<void> {
     }
     await db.runAsync("DELETE FROM people WHERE id = ?", [id]);
     // A transaction whose only splits belonged to this person is whole again.
+    // Paybacks have no splits either, but their share is the part that counts.
     await db.runAsync(
       `UPDATE transactions
           SET my_share = NULL
-        WHERE my_share IS NOT NULL
+        WHERE my_share IS NOT NULL AND reimbursement = 0
           AND NOT EXISTS (
             SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id
           )`

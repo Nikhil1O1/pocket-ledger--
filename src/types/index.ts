@@ -30,9 +30,14 @@ export type AccountType =
   | "WALLET"
   | "OTHER";
 
+/** Whether a message is about a credit card, a bank account, or doesn't say. */
+export type CardSignal = "card" | "bank" | "unsure";
+
 /**
  * A lightweight account = bank (from the SMS sender) + last4. No balances; just
- * attribution. `type`/`label` are set by the user later.
+ * attribution. `type`/`label` are set by the user later. Setting the type to
+ * Credit Card puts the account's transactions on the card side (see
+ * `Transaction.onCard`).
  */
 export interface Account {
   id: string;
@@ -42,6 +47,8 @@ export interface Account {
   last4: string;
   type: AccountType | null;
   label: string | null;
+  /** Credit cards: what was already owed before the app started tracking it. */
+  openingDue: number;
   createdAt: number;
 }
 
@@ -78,8 +85,17 @@ export interface Transaction {
    * account — only the totals read this.
    */
   myShare: number | null;
-  /** A CREDIT that's someone paying me back, so it isn't counted as income. */
+  /**
+   * A CREDIT that's someone paying me back, so it isn't counted as income. The
+   * exception is the part that repays a card purchase: `myShare` holds it, and
+   * it counts, because the full bill counts when it's paid.
+   */
   reimbursement: boolean;
+  /**
+   * A credit card entry (purchase, refund or payment received by the card).
+   * Shown only in the Cards tab; Home and Ledger count the bill payment instead.
+   */
+  onCard: boolean;
 }
 
 /** A transaction joined with its (optional) category and its tags. */
@@ -91,6 +107,23 @@ export interface TransactionWithTags extends Transaction {
   tags: Tag[];
   /** How many people (besides me) this is split with — 0 when unsplit. */
   splitCount: number;
+}
+
+/** A credit card's balance: owed over all time, spent and paid in one month. */
+export interface CardSummary extends AccountRef {
+  /** Negative when more was paid than spent. */
+  owed: number;
+  spent: number;
+  paid: number;
+}
+
+/** Everything the Cards tab shows above its list. */
+export interface CardsOverview {
+  cards: CardSummary[];
+  /** Card entries with no known card. */
+  unassigned: { count: number; owed: number; spent: number; paid: number };
+  /** Total owed, entries with no known card included. */
+  owed: number;
 }
 
 /** Shape the Add/Edit modal hands to create/update. Tags are by name. */
@@ -108,6 +141,8 @@ export interface TransactionInput {
   accountId?: string | null;
   /** Marks a CREDIT as a split payback rather than income. Defaults to false. */
   reimbursement?: boolean;
+  /** Puts the entry on the card side. Defaults to false (bank side). */
+  onCard?: boolean;
 }
 
 export interface MonthlyTotals {
@@ -170,6 +205,8 @@ export interface SplitWithPerson extends TransactionSplit {
 export interface SplitWithTransaction extends TransactionSplit {
   txNote: string | null;
   txAmount: number;
+  /** The split purchase was made on a credit card. */
+  txOnCard: boolean;
   txTimestamp: number;
   txCategoryName: string | null;
   txCategoryColor: string | null;
@@ -264,6 +301,8 @@ export interface ParsedMessage {
   ref: string | null;
   /** Timestamp parsed from the message body; null → fall back to receivedAt. */
   occurredAt: number | null;
+  /** Credit card, bank, or unsure. Missing on messages stored before v9. */
+  card?: CardSignal;
 }
 
 export type RouteMatchType = "EXACT" | "CONTAINS" | "REGEX";

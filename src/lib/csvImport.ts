@@ -29,6 +29,8 @@ export interface ImportRow {
   note: string | null;
   tagNames: string[];
   excluded: boolean;
+  /** From an app export: the row belongs in the Cards tab. */
+  onCard: boolean;
   /** transaction_id from an app-format file, used for exact dedup on re-import. */
   sourceId: string | null;
 }
@@ -246,7 +248,7 @@ function splitTags(raw: string): string[] {
     .filter(Boolean);
 }
 
-const isExcluded = (raw: string): boolean =>
+const isYes = (raw: string): boolean =>
   /^(yes|true|1|y)$/i.test(raw.trim());
 
 function cleanCategory(raw: string): string | null {
@@ -291,6 +293,7 @@ export function parseImportCsv(text: string): ParseResult {
   );
   const tagsCol = findCol(headers, "tags", "tag", "labels");
   const excludedCol = findCol(headers, "excluded", "exclude");
+  const creditCardCol = findCol(headers, "credit_card");
   const idCol = findCol(headers, "transaction_id", "transaction id", "id");
 
   const hasDate = dateCol >= 0 || timeCol >= 0;
@@ -358,7 +361,8 @@ export function parseImportCsv(text: string): ParseResult {
       categoryName: cleanCategory(at(row, categoryCol)),
       note,
       tagNames: tagsCol >= 0 ? splitTags(at(row, tagsCol)) : [],
-      excluded: excludedCol >= 0 && isExcluded(at(row, excludedCol)),
+      excluded: isYes(at(row, excludedCol)),
+      onCard: isYes(at(row, creditCardCol)),
       sourceId: at(row, idCol) || null,
     });
   }

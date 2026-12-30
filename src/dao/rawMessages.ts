@@ -1,4 +1,5 @@
 import { getDb } from "@/db/client";
+import { cardSignal } from "@/ingestion/cardSignal";
 import { channelOfSource } from "@/ingestion/channel";
 import { normalizeMerchantName } from "@/ingestion/rules/normalize";
 import type {
@@ -273,13 +274,15 @@ export async function getNewInRange(
 /**
  * The stored parse of a message. The routing key is re-derived from the
  * merchant on every read, so messages staged before a normalizer change
- * (e.g. people keyed by full name) group and match like new ones.
+ * (e.g. people keyed by full name) group and match like new ones. The card
+ * signal is worked out here for messages stored before it existed.
  */
 export function parsedFromMessage(m: RawMessage): ParsedMessage | null {
   if (!m.parsedJson) return null;
   try {
     const parsed = JSON.parse(m.parsedJson) as ParsedMessage;
     if (parsed.merchant) parsed.merchantNorm = normalizeMerchantName(parsed.merchant);
+    parsed.card ??= cardSignal(m.matchedRule, m.body);
     return parsed;
   } catch {
     return null;

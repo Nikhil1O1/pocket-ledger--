@@ -50,6 +50,7 @@ import { seedJuspayBank } from "./seedJuspayBank";
 import { seedlazyPayBank } from "./seedlazyPayBank";
 import { seedhdfcMfBank } from "./seedhdfcMfBank";
 import { seedNaviMfBank } from "./seedNaviMfBank";
+import { seedCardBill } from "./seedCardBill";
 
 export const DB_NAME = "ledger.db";
 
@@ -155,4 +156,5 @@ export async function prepareDb(db: SQLite.SQLiteDatabase): Promise<void> {
   await seedlazyPayBank(db); // retrofit: LazyPay senders + rules
   await seedhdfcMfBank(db); // retrofit: HDFC Mutual Fund senders + rules
   await seedNaviMfBank(db); // retrofit: Navi Mutual Fund senders + rules
+  await seedCardBill(db); // retrofit: Card bill category
 }

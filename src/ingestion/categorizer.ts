@@ -1,10 +1,13 @@
 import { getCategoryIdByName } from "@/dao/categories";
 import { matchByUpiId, matchMerchant } from "@/dao/merchantRoutes";
+import { CARD_BILL_CATEGORY } from "@/db/seedCardBill";
 import type { MerchantRoute, ParsedMessage, RouteSource, UpiClass } from "@/types";
+import { isCardBillPayee } from "./cardSignal";
 
 /** Which rung of the match hierarchy produced the result (spec §4). */
 export type MatchLevel =
   | "UPI_EXACT"
+  | "CARD_BILL"
   | "UPI_CLASS"
   | "MERCHANT_EXACT"
   | "MERCHANT_CONTAINS"
@@ -71,12 +74,15 @@ function fromRoute(
  * Nothing here commits — it only decides what the review card shows.
  *
  *   1. UPI ID exact route (LEARNED or SEED)
+ *      Paying a credit card bill (a bank debit to CRED or a credit card) →
+ *      Card bill, unless a LEARNED merchant route says otherwise
  *   2. UPI class default (PERSONAL → Transfer, UTILITY → Bills)
  *   3–6. Merchant route (EXACT > CONTAINS > REGEX; LEARNED > SEED, then hit_count)
  *   7. No match → empty card
  */
 export async function categorize(
-  parsed: Pick<ParsedMessage, "upiId" | "upiClass" | "merchantNorm" | "merchant">
+  parsed: Pick<ParsedMessage, "upiId" | "upiClass" | "merchantNorm" | "merchant"> &
+    Partial<Pick<ParsedMessage, "type" | "card">>
 ): Promise<CategorizeResult> {
   const cls = parsed.upiClass ?? null;
 
@@ -84,6 +90,17 @@ export async function categorize(
   if (parsed.upiId) {
     const route = await matchByUpiId(parsed.upiId);
     if (route) return fromRoute(route, "UPI_EXACT", cls);
+  }
+
+  if (
+    parsed.type === "DEBIT" &&
+    parsed.card !== "card" &&
+    isCardBillPayee(parsed.merchant, parsed.upiId)
+  ) {
+    const learned = await matchMerchant(parsed.merchantNorm, parsed.merchant);
+    if (learned?.source === "LEARNED") return fromRoute(learned, levelForRoute(learned), cls);
+    const categoryId = await getCategoryIdByName(CARD_BILL_CATEGORY);
+    if (categoryId) return { ...NONE, categoryId, matchedBy: "CARD_BILL", upiClass: cls };
   }
 
   // Priority 2 — UPI class default (only PERSONAL / UTILITY have one).
