@@ -4,12 +4,17 @@ import { openAppDb } from "@/db/__tests__/appDb";
 import type { NodeDb } from "@/db/__tests__/nodeSqlite";
 import { listAccounts, updateAccount } from "@/dao/accounts";
 import { getCardsOverview } from "@/dao/cards";
+import { getRawMessage, parsedFromMessage } from "@/dao/rawMessages";
 import { getMonthlyTotals, getSpendByCategory } from "@/dao/stats";
+import { createTransaction } from "@/dao/transactions";
 import { ensureEmailRuleSeeds } from "@/db/seedEmailRules";
 import { ensureEmailSenderSeeds } from "@/db/seedEmailSenders";
+import { commitReviewed, undoReviewed } from "@/features/review/commitReviewed";
+import { onCardFor } from "@/ingestion/cardSide";
 import { processBatch } from "@/ingestion/queue";
 import type { IncomingMessage } from "@/ingestion/types";
 import { monthBounds } from "@/lib/date";
+import type { TransactionInput } from "@/types";
 import { loadFixture } from "../email/__tests__/fixtures";
 
 /**
@@ -234,5 +239,220 @@ describe("accounts learned from card messages", () => {
     await updateAccount(account.id, { type: "WALLET", label: null });
     await processBatch([{ ...PAYMENT_RECEIVED }]);
     expect((await listAccounts())[0].type).toBe("WALLET");
+  });
+});
+
+describe("a payment gateway's SMS before the card's own", () => {
+  const gateway = sms("gw", "VM-CSHFRE", "Payment INR 245.50 confirmed for order #abc_123 on Zomato", at(2, 5));
+  const card = sms(
+    "card",
+    "AD-HDFCBK",
+    "Spent Rs.245.50 On HDFC Bank Card 4321 At ZOMATO On 2026-02-05:10:00:10.Not You?",
+    at(2, 5) + 10_000
+  );
+  const hdfc = (type: "CREDIT_CARD" | "OTHER" | null) =>
+    raw.exec(`INSERT INTO accounts (id, bank, bank_key, last4, type, created_at)
+      VALUES ('hdfc', 'HDFC Bank', 'hdfc bank', '4321', ${type ? `'${type}'` : "NULL"}, 0)`);
+  const needApproval = () => raw.exec("UPDATE app_kv SET value = '1' WHERE key = 'automation:needApproval'");
+
+  it("is one card purchase, in either order", async () => {
+    for (const order of [[gateway, card], [card, { ...gateway, receivedAt: at(2, 5) + 20_000 }]]) {
+      raw.exec("DELETE FROM transactions; DELETE FROM raw_messages; DELETE FROM accounts");
+      hdfc("CREDIT_CARD");
+      for (const m of order) await processBatch([m]);
+      expect(rows("SELECT on_card, account_id FROM transactions")).toEqual([{ on_card: 1, account_id: "hdfc" }]);
+      expect(await totals(FEB)).toMatchObject({ expense: 0 });
+      expect(await cards(FEB)).toMatchObject({ owed: 245.5 });
+    }
+  });
+
+  it("stays on Home when the account isn't a credit card", async () => {
+    hdfc("OTHER");
+    await processBatch([gateway]);
+    await processBatch([card]);
+    expect(await totals(FEB)).toMatchObject({ expense: 245.5 });
+    expect(await cards(FEB)).toMatchObject({ owed: 0 });
+  });
+
+  it("goes back to review when only the user can say", async () => {
+    await processBatch([gateway]);
+    await processBatch([card]);
+    expect(rows("SELECT id FROM transactions")).toEqual([]);
+    expect(statusOf("gw")).toBe("PENDING");
+    expect(statusOf("card")).toBe("DUPLICATE");
+    const message = (await getRawMessage("gw"))!;
+    const parsed = parsedFromMessage(message)!;
+    expect(parsed).toMatchObject({ card: "unsure", accountLast4: "4321" });
+    expect(await onCardFor(message, parsed)).toBeNull();
+
+    // The answer goes to the bank's account, not to one named after the gateway.
+    await commitReviewed(message, { ...REVIEWED(), amount: 245.5, onCard: true });
+    expect(await listAccounts()).toMatchObject([{ bank: "HDFC Bank", last4: "4321", type: "CREDIT_CARD" }]);
+    expect(await cards(FEB)).toMatchObject({ owed: 245.5 });
+  });
+
+  it("leaves an entry the user has changed where it is", async () => {
+    await processBatch([gateway]);
+    raw.exec("UPDATE transactions SET note = 'Dinner', updated_at = created_at + 1");
+    await processBatch([card]);
+    expect(rows("SELECT note, account_id IS NOT NULL AS linked FROM transactions")).toEqual([
+      { note: "Dinner", linked: 1 },
+    ]);
+  });
+
+  it("doesn't undo an entry the user added in review", async () => {
+    needApproval();
+    await processBatch([gateway]);
+    await commitReviewed((await getRawMessage("gw"))!, { ...REVIEWED(), amount: 245.5, note: "Dinner" });
+    raw.exec("UPDATE transactions SET created_at = created_at + 60000, updated_at = updated_at + 60000");
+    raw.exec("UPDATE app_kv SET value = '0' WHERE key = 'automation:needApproval'");
+    await processBatch([card]);
+    expect(rows("SELECT note FROM transactions")).toEqual([{ note: "Dinner" }]);
+  });
+
+  it("doesn't ask again about an entry already on the card side", async () => {
+    await processBatch([gateway]);
+    raw.exec("UPDATE transactions SET on_card = 1");
+    await processBatch([card]);
+    expect(rows("SELECT on_card FROM transactions")).toEqual([{ on_card: 1 }]);
+    expect(statusOf("gw")).toBe("COMMITTED");
+  });
+
+  it("keeps the card question when the first message is still waiting", async () => {
+    needApproval();
+    await processBatch([gateway]);
+    await processBatch([card]);
+    let message = (await getRawMessage("gw"))!;
+    expect(await onCardFor(message, parsedFromMessage(message)!)).toBeNull();
+    hdfc("CREDIT_CARD");
+    message = (await getRawMessage("gw"))!;
+    expect(await onCardFor(message, parsedFromMessage(message)!)).toBe(true);
+  });
+});
+
+/** What the review card hands over; the side is the user's answer. */
+const REVIEWED = (): TransactionInput => ({
+  profileId,
+  categoryId: null,
+  amount: 2000,
+  type: "DEBIT",
+  timestamp: at(2, 5),
+  note: null,
+  tagNames: [],
+});
+
+describe("answers in review", () => {
+  const bill = sms("bill", "AD-HDFCBK", "Rs.2,000 debited from A/c XX6789 towards Credit Card payment", at(2, 5));
+  const cardSpend = sms(
+    "spend",
+    "AD-HDFCBK",
+    "Spent Rs.245.50 On HDFC Bank Card 4321 At ZOMATO On 2026-02-03:21:00:24.Not You?",
+    at(2, 3, 21)
+  );
+  const account = (id: string, last4: string) =>
+    raw.exec(`INSERT INTO accounts (id, bank, bank_key, last4, type, created_at)
+      VALUES ('${id}', 'HDFC Bank', 'hdfc bank', '${last4}', NULL, 0)`);
+  const entry = (over: Partial<TransactionInput>) => createTransaction({ ...REVIEWED(), ...over });
+
+  beforeEach(() => raw.exec("UPDATE app_kv SET value = '1' WHERE key = 'automation:needApproval'"));
+
+  it("reads a bill paid from a bank account as the bank's, without asking", async () => {
+    await processBatch([bill]);
+    const message = (await getRawMessage("bill"))!;
+    expect(await onCardFor(message, parsedFromMessage(message)!)).toBe(false);
+  });
+
+  it("never turns a bank account into a card, whatever is answered", async () => {
+    account("salary", "6789");
+    await entry({ amount: 50000, type: "CREDIT", accountId: "salary" });
+    await processBatch([bill]);
+    const message = (await getRawMessage("bill"))!;
+    const { typed } = await commitReviewed(message, { ...REVIEWED(), onCard: true });
+    expect(typed).toBeNull();
+    expect(await totals(FEB)).toMatchObject({ income: 50000 });
+    expect(rows("SELECT type FROM accounts")).toEqual([{ type: null }]);
+  });
+
+  it("undoes only what the answer moved", async () => {
+    account("hdfc", "4321");
+    const already = await entry({ amount: 100, accountId: "hdfc", onCard: true });
+    const bank = await entry({ amount: 60, accountId: "hdfc" });
+    await processBatch([cardSpend]);
+    const message = (await getRawMessage("spend"))!;
+    const { txId, typed } = await commitReviewed(message, { ...REVIEWED(), amount: 245.5, onCard: true });
+    expect(await cards(FEB)).toMatchObject({ owed: 405.5 });
+    await undoReviewed(message, txId, typed);
+    expect(rows("SELECT id, on_card FROM transactions ORDER BY amount")).toEqual([
+      { id: bank, on_card: 0 },
+      { id: already, on_card: 1 },
+    ]);
+    expect(rows("SELECT type FROM accounts")).toEqual([{ type: null }]);
+    expect(statusOf("spend")).toBe("PENDING");
+  });
+});
+
+describe("messages that must not be mixed up", () => {
+  it("keeps a refund and a bill payment of the same amount", async () => {
+    const reversal = loadFixture("I2-icici-cc-reversal.eml");
+    const email: IncomingMessage = {
+      id: "rev",
+      source: "email-imap",
+      sender: reversal.sender,
+      subject: reversal.subject,
+      body: reversal.text,
+      receivedAt: reversal.date,
+    };
+    await processBatch([email]);
+    const [refund] = rows("SELECT t.amount, t.timestamp, a.last4 FROM transactions t JOIN accounts a ON a.id = t.account_id");
+    raw.exec("DELETE FROM transactions; DELETE FROM raw_messages");
+    await processBatch([
+      sms("pay", "VM-ICICIT", `Payment of Rs ${refund.amount} has been received on your ICICI Bank Credit Card XX${refund.last4}.`, (refund.timestamp as number) - 86_400_000),
+    ]);
+    await processBatch([email]);
+    expect([statusOf("pay"), statusOf("rev")]).toEqual(["COMMITTED", "COMMITTED"]);
+  });
+
+  it("asks about a slice repayment next to another card's payment", async () => {
+    const slice = loadFixture("S5-slice-cc-repayment.eml");
+    const email: IncomingMessage = {
+      id: "slice",
+      source: "email-imap",
+      sender: slice.sender,
+      subject: slice.subject,
+      body: slice.text,
+      receivedAt: slice.date,
+    };
+    await processBatch([email]);
+    const [{ amount, timestamp }] = rows("SELECT amount, timestamp FROM transactions");
+    raw.exec("DELETE FROM transactions; DELETE FROM raw_messages");
+    await processBatch([
+      sms("icici", "VM-ICICIT", `Payment of Rs ${amount} has been received on your ICICI Bank Credit Card XX7777 through BBPS.`, (timestamp as number) - 300_000),
+    ]);
+    await processBatch([email]);
+    expect([statusOf("icici"), statusOf("slice")]).toEqual(["COMMITTED", "PENDING"]);
+  });
+
+  it("asks about a card purchase only the fallback could read", async () => {
+    await processBatch([sms("s", "AD-HDFCBK", "Rs.900 spent on your HDFC Bank Card x4321 at SWIGGY on 05-02-2026.", at(2, 5))]);
+    expect(statusOf("s")).toBe("PENDING");
+    expect(rows("SELECT id FROM transactions")).toEqual([]);
+  });
+
+  it("puts an AutoPay charge on a credit card on the card side", async () => {
+    await processBatch([
+      sms("s", "VM-ICICIT", "Rs.649.00 debited from ICICI Bank Credit Card XX7777 towards AutoPay for Netflix subscription.", at(2, 5)),
+    ]);
+    expect(await totals(FEB)).toMatchObject({ expense: 0 });
+    expect(await cards(FEB)).toMatchObject({ owed: 649 });
+  });
+
+  it("doesn't call a card purchase at a CRED shop a card bill", async () => {
+    raw.exec("INSERT INTO accounts (id, bank, bank_key, last4, type, created_at) VALUES ('hdfc', 'HDFC Bank', 'hdfc bank', '4321', 'CREDIT_CARD', 0)");
+    await processBatch([
+      sms("s", "AD-HDFCBK", "Spent Rs.245.50 On HDFC Bank Card 4321 At CRED STORE On 2026-02-05:10:00:10.Not You?", at(2, 5)),
+    ]);
+    expect(rows("SELECT on_card, c.name FROM transactions t LEFT JOIN categories c ON c.id = t.category_id")).toEqual([
+      { on_card: 1, name: null },
+    ]);
   });
 });

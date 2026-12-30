@@ -7,6 +7,7 @@ import {
   dismissCardsNotice,
   getCardsNotice,
   getCardsOverview,
+  labelCardBill,
   setCardOwed,
 } from "@/dao/cards";
 import { importTransactions } from "@/dao/import";
@@ -118,12 +119,25 @@ describe("what a card owes", () => {
 
   it("starts from the amount the user sets and moves from there", async () => {
     await add({ amount: 200, ...onCard });
-    await setCardOwed("card", 5000);
+    await setCardOwed("card", 5000, NOW);
     expect((await overview()).owed).toBe(5000);
-    await add({ amount: 5000, type: "CREDIT", ...onCard });
+    await add({ amount: 5000, type: "CREDIT", timestamp: NOW + 1, ...onCard });
     expect((await overview()).owed).toBe(0);
-    await setCardOwed("card", 0.3);
+    await setCardOwed("card", 0.3, NOW + 2);
     expect((await overview()).owed).toBe(0.3);
+  });
+
+  it("already includes older purchases that are only added later", async () => {
+    await setCardOwed("card", 5000, NOW);
+    await add({ amount: 300, timestamp: NOW - DAY, ...onCard });
+    expect(await overview()).toMatchObject({ owed: 5000, cards: [{ owed: 5000, spent: 300 }] });
+    await add({ amount: 40, timestamp: NOW + DAY, ...onCard });
+    expect((await overview()).owed).toBe(5040);
+  });
+
+  it("can start overpaid", async () => {
+    await setCardOwed("card", -500, NOW);
+    expect((await overview()).owed).toBe(-500);
   });
 
   it("lists entries with no known card until one is chosen", async () => {
@@ -159,13 +173,14 @@ describe("changing an account", () => {
 
   it("remembers an answer once, and forgets it on undo", async () => {
     await add({ amount: 400, accountId: "new" });
-    expect(await learnAccountSide("bank", true)).toBe(false); // already typed
-    expect(await learnAccountSide("new", true)).toBe(true);
+    expect(await learnAccountSide("bank", true)).toBeNull(); // already typed
+    const learned = await learnAccountSide("new", true);
+    expect(learned).toMatchObject({ accountId: "new", moved: [expect.any(String)] });
     expect(await totals()).toMatchObject({ expense: 0 });
-    await forgetAccountSide("new");
+    await forgetAccountSide(learned!);
     expect(await totals()).toMatchObject({ expense: 400 });
     expect(scalar("SELECT type FROM accounts WHERE id = 'new'")).toBeNull();
-    expect(await learnAccountSide("new", false)).toBe(true);
+    expect(await learnAccountSide("new", false)).toEqual({ accountId: "new", type: "OTHER", moved: [] });
     expect(scalar("SELECT type FROM accounts WHERE id = 'new'")).toBe("OTHER");
   });
 });
@@ -288,4 +303,42 @@ it("wiping all data clears what the cards owed", async () => {
   await add({ amount: 200, ...onCard });
   await wipeAllData();
   expect(await overview()).toMatchObject({ owed: 0, cards: [{ owed: 0 }] });
+});
+
+it("undo leaves an account type the user has set since", async () => {
+  raw.exec("UPDATE accounts SET type = NULL WHERE id = 'bank'");
+  const entry = await add({ amount: 10, accountId: "bank" });
+  const learned = await learnAccountSide("bank", true);
+  await updateAccount("bank", { type: "SAVINGS", label: null });
+  await updateAccount("bank", { type: "CURRENT", label: null });
+  await forgetAccountSide(learned!);
+  expect(scalar("SELECT type FROM accounts WHERE id = 'bank'")).toBe("CURRENT");
+  expect((await getTransaction(entry))?.onCard).toBe(false);
+});
+
+it("undo leaves an entry since put on another card", async () => {
+  const entry = await add({ amount: 10, accountId: "new" });
+  const learned = await learnAccountSide("new", true);
+  await assignCard(entry, "card");
+  await forgetAccountSide(learned!);
+  expect(await getTransaction(entry)).toMatchObject({ accountId: "card", onCard: true });
+});
+
+describe("the Card bill label", () => {
+  const bills = () => scalar("SELECT id FROM categories WHERE name = 'Bills'") as string;
+  const label = async (id: string) =>
+    (await getTransaction(id))?.categoryId === scalar("SELECT id FROM categories WHERE name = 'Card bill'");
+
+  it("leaves an unrelated debit alone when the real bill is already named", async () => {
+    await add({ amount: 2000, categoryId: bills(), note: "Bill" });
+    const other = await add({ amount: 2000, note: "Rent share" });
+    await labelCardBill(await add({ amount: 2000, type: "CREDIT", ...onCard }));
+    expect(await label(other)).toBe(false);
+  });
+
+  it("still names the only debit that fits", async () => {
+    const debit = await add({ amount: 2000 });
+    await labelCardBill(await add({ amount: 2000, type: "CREDIT", ...onCard }));
+    expect(await label(debit)).toBe(true);
+  });
 });

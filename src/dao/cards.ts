@@ -18,9 +18,9 @@ const exact = (n: number) => toRupees(toPaise(n));
 const NET = "CASE t.type WHEN 'DEBIT' THEN t.amount ELSE -t.amount END";
 
 /** Balance columns over the joined card entries `t`; binds start, end, start, end. */
-const BALANCE = `
+const balance = (net = NET) => `
   COUNT(t.id) AS entries,
-  COALESCE(SUM(${NET}), 0) AS net,
+  COALESCE(SUM(${net}), 0) AS net,
   COALESCE(SUM(CASE WHEN t.type = 'DEBIT'  AND t.timestamp >= ? AND t.timestamp < ? THEN t.amount END), 0) AS spent,
   COALESCE(SUM(CASE WHEN t.type = 'CREDIT' AND t.timestamp >= ? AND t.timestamp < ? THEN t.amount END), 0) AS paid`;
 
@@ -35,9 +35,9 @@ interface BalanceRow {
  * Every card with what it owes now (all time) and its spent and paid within
  * [startTs, endTs), plus the entries whose card isn't known.
  *
- * Owed = `opening_due` + purchases − payments and refunds. An account that isn't
- * typed Credit Card is still listed while it has card entries, so no entry is
- * counted without being shown.
+ * Owed = `opening_due` + purchases − payments and refunds since `opening_at` (all
+ * of them when it isn't set). An account that isn't typed Credit Card is still
+ * listed while it has card entries, so no entry is counted without being shown.
  */
 export async function getCardsOverview(startTs: number, endTs: number): Promise<CardsOverview> {
   const db = await getDb();
@@ -52,7 +52,8 @@ export async function getCardsOverview(startTs: number, endTs: number): Promise<
       opening_due: number;
     }
   >(
-    `SELECT a.id, a.bank, a.last4, a.type, a.label, a.opening_due, ${BALANCE}
+    `SELECT a.id, a.bank, a.last4, a.type, a.label, a.opening_due,
+            ${balance(`CASE WHEN a.opening_at IS NULL OR t.timestamp > a.opening_at THEN ${NET} ELSE 0 END`)}
        FROM accounts a
        LEFT JOIN transactions t ON t.account_id = a.id AND t.on_card = 1
       GROUP BY a.id
@@ -72,7 +73,7 @@ export async function getCardsOverview(startTs: number, endTs: number): Promise<
   }));
 
   const loose = await db.getFirstAsync<BalanceRow>(
-    `SELECT ${BALANCE} FROM transactions t WHERE t.on_card = 1 AND t.account_id IS NULL`,
+    `SELECT ${balance()} FROM transactions t WHERE t.on_card = 1 AND t.account_id IS NULL`,
     month
   );
   const unassigned = {
@@ -89,16 +90,22 @@ export async function getCardsOverview(startTs: number, endTs: number): Promise<
   };
 }
 
-/** "Set what I owe now": adjusts the opening amount so the card owes `owed`. */
-export async function setCardOwed(accountId: string, owed: number): Promise<void> {
+/**
+ * "Set what I owe now": the card owes `owed` (negative when overpaid) as of
+ * `at`. The bank's figure already holds every earlier purchase, so one that is
+ * only added later, from review say, doesn't count twice.
+ */
+export async function setCardOwed(
+  accountId: string,
+  owed: number,
+  at = Date.now()
+): Promise<void> {
   const db = await getDb();
-  await db.runAsync(
-    `UPDATE accounts
-        SET opening_due = ? - (SELECT COALESCE(SUM(${NET}), 0) FROM transactions t
-                                WHERE t.account_id = accounts.id AND t.on_card = 1)
-      WHERE id = ?`,
-    [owed, accountId]
-  );
+  await db.runAsync("UPDATE accounts SET opening_due = ?, opening_at = ? WHERE id = ?", [
+    owed,
+    at,
+    accountId,
+  ]);
 }
 
 /** Puts an entry with no known card on one. */
@@ -124,9 +131,9 @@ const IS_DEBIT_NEAR = `d.on_card = 0 AND d.type = 'DEBIT' AND d.profile_id = p.p
 
 /**
  * Labels the bank debit that paid a card's bill "Card bill", once both sides are
- * recorded (`txId` is whichever came last). Only when exactly one uncategorised
- * debit fits a payment; more than one is left for the user. It never changes a
- * total.
+ * recorded (`txId` is whichever came last). Only when a single debit fits the
+ * payment and it has no category; otherwise it is left for the user. It never
+ * changes a total.
  */
 export async function labelCardBill(txId: string): Promise<void> {
   const db = await getDb();
@@ -143,10 +150,9 @@ export async function labelCardBill(txId: string): Promise<void> {
   for (const payment of payments) {
     const debits = await db.getAllAsync<{ id: string; category_id: string | null }>(
       `SELECT d.id, d.category_id FROM transactions p JOIN transactions d ON ${IS_DEBIT_NEAR}
-        WHERE p.id = ? AND (d.category_id IS NULL OR d.category_id = ?)`,
-      [payment.id, categoryId]
+        WHERE p.id = ?`,
+      [payment.id]
     );
-    // A debit already labelled Card bill is this payment's: nothing left to find.
     if (debits.length !== 1 || debits[0].category_id) continue;
     await db.runAsync("UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ?", [
       categoryId,

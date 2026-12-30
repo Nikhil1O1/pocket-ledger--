@@ -1,5 +1,5 @@
 import { getDb } from "@/db/client";
-import { cardSignal } from "@/ingestion/cardSignal";
+import { cardSignal, isCardRefundRule } from "@/ingestion/cardSignal";
 import { channelOfSource } from "@/ingestion/channel";
 import {
   MAX_WINDOW_MS,
@@ -47,6 +47,7 @@ interface TxRow {
   primary_source: IngestionSourceId | null;
   primary_channel: Channel | null;
   primary_parsed: string | null;
+  primary_rule: string | null;
 }
 
 interface PendingRow {
@@ -85,7 +86,7 @@ export async function loadMatchCandidates(
   const txRows = await db.getAllAsync<TxRow>(
     `SELECT t.id, t.amount, t.type, t.timestamp, t.account_last4, t.ref, t.on_card,
             rm.source AS primary_source, rm.channel AS primary_channel,
-            rm.parsed_json AS primary_parsed
+            rm.parsed_json AS primary_parsed, rm.matched_rule AS primary_rule
        FROM transactions t
        LEFT JOIN raw_messages rm ON rm.id = t.raw_message_id
       WHERE t.source = 'AUTO' AND t.type = ? AND ABS(t.amount - ?) < 0.005
@@ -121,6 +122,7 @@ export async function loadMatchCandidates(
       upiId: p?.upiId ?? null,
       merchantNorm: p?.merchantNorm ?? null,
       card: r.on_card ? "card" : "bank",
+      refund: isCardRefundRule(r.primary_rule),
       seen: txSeen.get(r.id) ?? [],
     };
   });
@@ -168,6 +170,7 @@ export async function loadMatchCandidates(
       upiId: p.upiId,
       merchantNorm: p.merchantNorm,
       card: p.card ?? cardSignal(row.matched_rule, row.body),
+      refund: isCardRefundRule(row.matched_rule),
       seen: [{ channel, sender: row.sender }, ...(msgSeen.get(row.id) ?? [])],
     };
   });

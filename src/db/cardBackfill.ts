@@ -1,5 +1,10 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { CARD_RULE_IDS, cardSignal, MIXED_RULE_IDS } from "@/ingestion/cardSignal";
+import {
+  BANK_OR_CARD_RULE_IDS,
+  CARD_RULE_IDS,
+  cardSignal,
+  MIXED_RULE_IDS,
+} from "@/ingestion/cardSignal";
 
 /**
  * How many entries the v9 migration moved to the card side. Home shows its
@@ -28,11 +33,12 @@ export async function backfillCardSide(db: SQLiteDatabase): Promise<void> {
     [...CARD_RULE_IDS, ...CARD_RULE_IDS]
   );
 
-  // Debit and credit cards share these rules: only the text tells them apart.
+  // Bank and card messages share these rules: only the text tells them apart.
+  const shared = [...MIXED_RULE_IDS, ...BANK_OR_CARD_RULE_IDS];
   const mixed = await db.getAllAsync<{ id: string; matched_rule: string; body: string }>(
     `SELECT id, matched_rule, body FROM raw_messages
-      WHERE matched_rule IN (${placeholders(MIXED_RULE_IDS)})`,
-    [...MIXED_RULE_IDS]
+      WHERE matched_rule IN (${placeholders(shared)})`,
+    shared
   );
   for (const m of mixed) {
     if (cardSignal(m.matched_rule, m.body) !== "card") continue;
@@ -40,6 +46,18 @@ export async function backfillCardSide(db: SQLiteDatabase): Promise<void> {
       `UPDATE transactions SET on_card = 1 WHERE id IN (${TX_OF_MESSAGES("m.id = ?")})`,
       [m.id, m.id]
     );
+  }
+
+  // Before v9 a card's "payment received" could be merged into money a bank
+  // account received. The entry is still the bank's.
+  const credits = await db.getAllAsync<{ id: string; matched_rule: string | null; body: string }>(
+    `SELECT t.id, m.matched_rule, m.body FROM transactions t
+       JOIN raw_messages m ON m.id = t.raw_message_id
+      WHERE t.type = 'CREDIT' AND t.on_card = 1`
+  );
+  for (const c of credits) {
+    if (cardSignal(c.matched_rule, c.body) !== "bank") continue;
+    await db.runAsync("UPDATE transactions SET on_card = 0 WHERE id = ?", [c.id]);
   }
 
   await db.runAsync(

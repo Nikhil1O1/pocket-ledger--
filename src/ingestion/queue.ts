@@ -12,11 +12,12 @@ import {
   setStatus,
 } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
-import { fillTransactionGaps } from "@/dao/transactions";
+import { fillTransactionGaps, reopenAutoAdded } from "@/dao/transactions";
 import { resolveOccurredAt } from "@/lib/date";
 import { accountIdFor, autoCommitParsed, noteFor } from "./autoCommit";
 import { isAutoCommittable } from "./autoCommitRules";
-import { onCardFor } from "./cardSide";
+import { onCardFor, withKnownSide } from "./cardSide";
+import { isCardRefundRule } from "./cardSignal";
 import { categorize, type CategorizeResult } from "./categorizer";
 import { channelOfSource } from "./channel";
 import { isNeedApprovalEnabled } from "./config";
@@ -101,7 +102,7 @@ async function parseAndScore(
     receivedAt: m.receivedAt,
     allowFallback,
   });
-  const cat = await categorize(parsed);
+  const cat = await categorize(await withKnownSide(m, parsed));
   return { parsed, ruleId, cat, confidence: scoreConfidence(parsed, cat) };
 }
 
@@ -127,6 +128,7 @@ async function classify(m: PipelineMessage, ctx: PipelineContext): Promise<Outco
       upiId: parsed.upiId,
       merchantNorm: parsed.merchantNorm,
       card: parsed.card ?? null,
+      refund: isCardRefundRule(p.ruleId),
     };
     const decision = decideMatch(subject, await loadMatchCandidates(subject, m.id));
     switch (decision.kind) {
@@ -145,39 +147,65 @@ async function classify(m: PipelineMessage, ctx: PipelineContext): Promise<Outco
 /**
  * Side effects of a DUPLICATE: fill the committed transaction's empty fields,
  * or merge into the pending primary (which may now be complete enough to
- * auto-commit).
+ * auto-commit). Returns whether a committed payment went back to review.
  */
 async function absorbDuplicate(
   m: PipelineMessage,
   o: Extract<Outcome, { status: "DUPLICATE" }>,
   ctx: PipelineContext
-): Promise<void> {
+): Promise<boolean> {
   if (o.transactionId) {
+    const onCard = await onCardFor(m, o.parsed);
+    // Added by itself from a message that names no card, and now only the user
+    // can say whether it was a credit card's.
+    if (onCard === null && ctx.autoCommitProfileId && (await reopen(o.transactionId, m, o.parsed))) {
+      return true;
+    }
     await fillTransactionGaps(o.transactionId, {
       ref: o.parsed.ref,
       accountLast4: o.parsed.accountLast4,
       note: noteFor(o.parsed, o.cat),
-      onCard: o.parsed.card === "card",
+      onCard: onCard === true,
       resolveAccountId: async () => {
         const accountId = await accountIdFor(m.channel, m.sender, o.parsed.accountLast4);
-        if (accountId && o.parsed.card === "card") await learnAccountSide(accountId, true);
+        if (accountId && onCard) await learnAccountSide(accountId, true);
         return accountId;
       },
     });
-    return;
+    return false;
   }
-  if (!o.duplicateOf) return;
+  if (!o.duplicateOf) return false;
   const primary = await getRawMessage(o.duplicateOf);
   const primaryParsed = primary ? parsedFromMessage(primary) : null;
-  if (!primary || primary.status !== "PENDING" || !primaryParsed) return;
-  const merged = fillParsedGaps(primaryParsed, o.parsed);
-  if (!merged) return;
-  const cat = await categorize(merged);
+  if (!primary || primary.status !== "PENDING" || !primaryParsed) return false;
+  const merged = fillParsedGaps(primaryParsed, o.parsed, m);
+  if (!merged) return false;
+  const cat = await categorize(await withKnownSide(primary, merged));
   const confidence = scoreConfidence(merged, cat);
   await setStatus(primary.id, "PENDING", merged, confidence, primary.matchedRule);
   if (ctx.autoCommitProfileId && mayAutoCommit(merged, ctx)) {
     await tryAutoCommit(primary, merged, cat, confidence, ctx.autoCommitProfileId);
   }
+  return false;
+}
+
+/**
+ * Takes an entry that was added by itself back to review, its message now
+ * carrying the card question. False, with nothing changed, once the user has
+ * touched the entry: it then moves with its account when that gets a type.
+ */
+async function reopen(
+  transactionId: string,
+  m: PipelineMessage,
+  extra: ParsedMessage
+): Promise<boolean> {
+  const messageId = await reopenAutoAdded(transactionId);
+  const primary = messageId ? await getRawMessage(messageId) : null;
+  const parsed = primary ? parsedFromMessage(primary) : null;
+  if (!primary || !parsed) return false;
+  const merged = fillParsedGaps(parsed, extra, m) ?? parsed;
+  await setStatus(primary.id, "PENDING", merged, primary.confidence, primary.matchedRule);
+  return true;
 }
 
 /** Commits a message whose side is known. False leaves it for review. */
@@ -244,7 +272,7 @@ export async function processBatch(messages: IncomingMessage[]): Promise<number>
     });
 
     if (o.status === "DUPLICATE") {
-      await absorbDuplicate(m, o, ctx);
+      if (await absorbDuplicate(m, o, ctx)) pending++;
       continue;
     }
     // Auto-commit complete transactions when the user has turned approval off.

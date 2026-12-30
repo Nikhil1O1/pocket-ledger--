@@ -18,7 +18,8 @@ import type { CardSignal, Channel, ParsedMessage, TxType } from "@/types";
  *  - **A payment received by a credit card** is reported by the bank's SMS, its
  *    email and CRED, hours or days apart. Different senders with the same amount
  *    and the same card within 3 days merge; if a message doesn't name the card,
- *    the user decides. It never merges with money received by a bank account.
+ *    the user decides. It never merges with money received by a bank account,
+ *    nor a refund with a payment.
  *
  * Pure: the DB layer (`dao/matchCandidates`) loads the candidates, this
  * decides. See plan/features/email-phase1.md §3.5.
@@ -56,6 +57,8 @@ export interface MatchSubject {
   merchantNorm: string | null;
   /** Credit card or bank side; null when unknown. */
   card: CardSignal | null;
+  /** Card credits: money back from a shop, not a bill payment. */
+  refund?: boolean;
 }
 
 export interface MatchCandidate {
@@ -71,6 +74,7 @@ export interface MatchCandidate {
   upiId: string | null;
   merchantNorm: string | null;
   card: CardSignal | null;
+  refund?: boolean;
   /** Every message already linked to the candidate (its primary included). */
   seen: SeenMessage[];
 }
@@ -151,6 +155,8 @@ function creditSidesConflict(s: MatchSubject, c: MatchCandidate): boolean {
 function fuzzyEligible(s: MatchSubject, c: MatchCandidate): boolean {
   if (!sameAmount(s.amount, c.amount) || s.type !== c.type) return false;
   if (creditSidesConflict(s, c)) return false;
+  // Two card credits have their own check, which wants the card's digits.
+  if (isCardCredit(s) && isCardCredit(c)) return false;
   if (Math.abs(s.time - c.time) > windowFor(s.channel, c.channel)) return false;
   // Different accounts are different payments; a missing last4 is unknown.
   if (bothSet(s.last4, c.last4) && s.last4 !== c.last4) return false;
@@ -166,6 +172,7 @@ function fuzzyEligible(s: MatchSubject, c: MatchCandidate): boolean {
 /** The same card payment reported by another sender, up to 3 days apart. */
 function cardPaymentEligible(s: MatchSubject, c: MatchCandidate): boolean {
   if (!isCardCredit(s) || !isCardCredit(c) || !sameAmount(s.amount, c.amount)) return false;
+  if (!!s.refund !== !!c.refund) return false;
   if (Math.abs(s.time - c.time) > CARD_PAYMENT_WINDOW_MS) return false;
   if (bothSet(s.last4, c.last4) && s.last4 !== c.last4) return false;
   if (refsConflict(s, c)) return false;
@@ -198,12 +205,16 @@ export function decideMatch(
     return { kind: refHits[0].kind, id: refHits[0].id, by: "ref" };
   }
 
-  // 2. Fuzzy: amount + type + time window + compatible account/ref/payee.
+  // 2. A card credit against other card credits.
+  const cardPayment = decideCardPayment(subject, candidates);
+  if (cardPayment.kind !== "none") return cardPayment;
+
+  // 3. Fuzzy: amount + type + time window + compatible account/ref/payee.
   const fuzzy = candidates.filter((c) => fuzzyEligible(subject, c));
-  if (fuzzy.length === 0) return decideCardPayment(subject, candidates);
+  if (fuzzy.length === 0) return { kind: "none" };
   if (fuzzy.length === 1) return { kind: fuzzy[0].kind, id: fuzzy[0].id, by: "fuzzy" };
 
-  // 3. Several: prefer a confirmed same account, then the same payee.
+  // 4. Several: prefer a confirmed same account, then the same payee.
   const score = (c: MatchCandidate) =>
     (bothSet(subject.last4, c.last4) ? 2 : 0) + (payeeMatches(subject, c) ? 1 : 0);
   const best = Math.max(...fuzzy.map(score));
@@ -213,7 +224,7 @@ export function decideMatch(
 }
 
 /**
- * Last check, for a card payment outside the short windows. Digits that agree
+ * The same card payment or refund, seconds or days apart. Digits that agree
  * settle it (the closest one, if the card was paid twice); a missing card
  * number on either side leaves it to the user.
  */
@@ -231,12 +242,14 @@ function decideCardPayment(subject: MatchSubject, candidates: MatchCandidate[]):
  * Merges a duplicate's parsed fields into the primary's, filling only what the
  * primary lacks (an SMS with no payee picks up the email's). Amount and type
  * are equal by construction. A UPI ID travels with its class, a merchant with
- * its routing key. A message that is certainly a credit card's settles one that
- * wasn't. Returns null when nothing changed.
+ * its routing key, a card number with its sender. A message that is certainly a
+ * credit card's settles one that wasn't, and one that may be a card's raises the
+ * question for a primary that names no account. Returns null when nothing changed.
  */
 export function fillParsedGaps(
   primary: ParsedMessage,
-  extra: ParsedMessage
+  extra: ParsedMessage,
+  extraFrom?: { channel: Channel; sender: string }
 ): ParsedMessage | null {
   const out: ParsedMessage = { ...primary };
   let changed = false;
@@ -253,6 +266,12 @@ export function fillParsedGaps(
   if (extra.card === "card" && out.card !== "card") {
     out.card = "card";
     changed = true;
+  } else if (extra.card === "unsure" && (out.card ?? "bank") === "bank" && !out.accountLast4) {
+    out.card = "unsure";
+    changed = true;
+  }
+  if (!out.accountLast4 && extra.accountLast4 && extraFrom) {
+    out.accountFrom = extra.accountFrom ?? { channel: extraFrom.channel, sender: extraFrom.sender };
   }
   for (const key of ["accountLast4", "ref", "occurredAt"] as const) {
     if (out[key] == null && extra[key] != null) {

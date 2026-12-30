@@ -302,11 +302,15 @@ CREATE INDEX IF NOT EXISTS idx_tx_ref ON transactions(ref) WHERE ref IS NOT NULL
  * because deleting an account unlinks its transactions, which would drop them
  * back into Home.
  *
- * `opening_due` is what a card already owed before the app started tracking it.
+ * `opening_due` is what a card owed at `opening_at`, as the user set it; older
+ * entries are already in it. With no `opening_at`, every entry counts on top.
  */
 export const SCHEMA_V9_ON_CARD = `
 ALTER TABLE transactions ADD COLUMN on_card INTEGER NOT NULL DEFAULT 0;
 `;
 export const SCHEMA_V9_OPENING_DUE = `
 ALTER TABLE accounts ADD COLUMN opening_due REAL NOT NULL DEFAULT 0;
+`;
+export const SCHEMA_V9_OPENING_AT = `
+ALTER TABLE accounts ADD COLUMN opening_at INTEGER;
 `;

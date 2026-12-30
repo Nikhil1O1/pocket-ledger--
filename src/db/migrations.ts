@@ -13,6 +13,7 @@ import {
   SCHEMA_V8_RULES_CHANNEL,
   SCHEMA_V8_TX_REF,
   SCHEMA_V9_ON_CARD,
+  SCHEMA_V9_OPENING_AT,
   SCHEMA_V9_OPENING_DUE,
 } from "./schema.sql";
 
@@ -122,8 +123,8 @@ const MIGRATIONS: Migration[] = [
   },
   {
     // v9: credit cards apart from bank money (transactions.on_card,
-    // accounts.opening_due), and past card entries moved to the card side. A
-    // restored older backup takes the same step.
+    // accounts.opening_due and opening_at), and past card entries moved to the
+    // card side. A restored older backup takes the same step.
     version: 9,
     up: async (db) => {
       if (!(await columnExists(db, "transactions", "on_card"))) {
@@ -131,6 +132,9 @@ const MIGRATIONS: Migration[] = [
       }
       if (!(await columnExists(db, "accounts", "opening_due"))) {
         await db.execAsync(SCHEMA_V9_OPENING_DUE);
+      }
+      if (!(await columnExists(db, "accounts", "opening_at"))) {
+        await db.execAsync(SCHEMA_V9_OPENING_AT);
       }
       await backfillCardSide(db);
     },

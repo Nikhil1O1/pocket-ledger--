@@ -20,7 +20,8 @@ import { PressScale, useToast } from "@/components";
 import { parsedFromMessage } from "@/dao/rawMessages";
 import { ReviewCard, type ReviewCardHandle } from "@/features/review/ReviewCard";
 import { useReviewQueue, type LearnDecision } from "@/features/review/useReviewQueue";
-import { onCardFor } from "@/ingestion/cardSide";
+import type { LearnedSide } from "@/dao/accounts";
+import { onCardFor, withKnownSide } from "@/ingestion/cardSide";
 import { categorize } from "@/ingestion/categorizer";
 import { isSelfTransfer } from "@/ingestion/selfTransfer";
 import { isAggregatorVpa } from "@/ingestion/upiClassifier";
@@ -145,7 +146,7 @@ export default function ReviewScreen() {
     run(async () => {
       const msg = current;
       if (!msg) return;
-      const { txId, learned, typedAccount } = await commitOne(msg, input, learn);
+      const { txId, learned, typed } = await commitOne(msg, input, learn);
       haptics.confirm();
       setReviewed((n) => n + 1);
       toast({
@@ -154,7 +155,7 @@ export default function ReviewScreen() {
         type: "success",
         onAction: () => {
           setReviewed((n) => Math.max(0, n - 1));
-          undoConfirm(msg, txId, typedAccount);
+          undoConfirm(msg, txId, typed);
         },
       });
     });
@@ -163,14 +164,14 @@ export default function ReviewScreen() {
     run(async () => {
       const msg = current;
       if (!msg) return;
-      const added: { msg: RawMessage; txId: string; typedAccount: string | null }[] = [];
+      const added: { msg: RawMessage; txId: string; typed: LearnedSide | null }[] = [];
       const first = await commitOne(msg, input, learn);
-      added.push({ msg, txId: first.txId, typedAccount: first.typedAccount });
+      added.push({ msg, txId: first.txId, typed: first.typed });
       for (const s of sibs) {
         const i = await inputFor(s, input);
         if (!i) continue;
         const r = await commitOne(s, i);
-        added.push({ msg: s, txId: r.txId, typedAccount: r.typedAccount });
+        added.push({ msg: s, txId: r.txId, typed: r.typed });
       }
       haptics.confirm();
       setReviewed((n) => n + added.length);
@@ -180,7 +181,7 @@ export default function ReviewScreen() {
         type: "success",
         onAction: async () => {
           setReviewed((n) => Math.max(0, n - added.length));
-          for (const a of added) await undoConfirm(a.msg, a.txId, a.typedAccount);
+          for (const a of added) await undoConfirm(a.msg, a.txId, a.typed);
         },
       });
     });
@@ -272,7 +273,7 @@ export default function ReviewScreen() {
                 if (!p?.amount || !profileId) continue;
                 const onCard = await onCardFor(m, p);
                 if (onCard === null) continue; // the card view asks
-                const c = await categorize(p);
+                const c = await categorize(await withKnownSide(m, p));
                 const tagNames = c.tagIds
                   .map((id) => tags.find((t) => t.id === id)?.name)
                   .filter((n): n is string => !!n);

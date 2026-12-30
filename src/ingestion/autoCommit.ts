@@ -4,7 +4,7 @@ import { markCommitted } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import { getTagNamesByIds } from "@/dao/tags";
 import { createTransaction } from "@/dao/transactions";
-import { deriveBank } from "@/lib/account";
+import { accountSender, deriveBank } from "@/lib/account";
 import { resolveOccurredAt } from "@/lib/date";
 import { prettyMerchant } from "@/lib/merchant";
 import type { Channel, ParsedMessage } from "@/types";
@@ -58,7 +58,8 @@ export async function autoCommitParsed(
   const type = parsed.type as "DEBIT" | "CREDIT";
   const last4 = parsed.accountLast4 ?? null;
   const timestamp = resolveOccurredAt(parsed.occurredAt, msg.receivedAt);
-  const accountId = await accountIdFor(msg.channel, msg.sender, last4);
+  const from = accountSender(msg, parsed);
+  const accountId = await accountIdFor(from.channel, from.sender, last4);
   if (accountId && onCard) await learnAccountSide(accountId, true);
   const tagNames = await getTagNamesByIds(cat.tagIds);
 

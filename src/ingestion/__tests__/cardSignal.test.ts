@@ -91,11 +91,40 @@ describe("cardSignal on other readers", () => {
     expect(cardSignal("hdfc-upi-sent-v1", bill)).toBe("bank");
   });
 
-  it("asks when only the generic fallback or a user's own rule read it", () => {
-    expect(cardSignal("upi-generic-v1", bill)).toBe("unsure");
-    expect(cardSignal("id42", bill)).toBe("unsure");
-    expect(cardSignal(null, bill)).toBe("unsure");
-    expect(cardSignal("id42", "Rs.2,000 debited from A/c XX1234")).toBe("bank");
+  // The generic fallback, a user's own rule, and no rule at all.
+  const LOOSE = ["upi-generic-v1", "id42", null];
+
+  it.each(LOOSE)("knows money leaving a bank account to pay a card's bill (%s)", (rule) => {
+    expect(cardSignal(rule, bill)).toBe("bank");
+    expect(cardSignal(rule, "A/c XX1234 debited by Rs.2,000 for Credit Card bill")).toBe("bank");
+    expect(cardSignal(rule, "Rs.2,000 paid from your HDFC Bank Account 1234 to ICICI Credit Card 7777")).toBe("bank");
+    expect(cardSignal(rule, "Rs.2,000 debited from A/c XX1234")).toBe("bank");
+  });
+
+  it.each(LOOSE)("asks about a card purchase it can't place (%s)", (rule) => {
+    expect(cardSignal(rule, "Rs.900 spent on your HDFC Bank Card x4321 at SWIGGY on 07-02-2026.")).toBe("unsure");
+    expect(cardSignal(rule, "Rs.900 debited from your Credit Card A/c XX4321 at SWIGGY")).toBe("unsure");
+    expect(cardSignal(rule, "Rs.900 debited from your Credit Card's Account XX4321")).toBe("unsure");
+    for (const card of ["Card XX4321", "Card ending 4321", "Card no. 4321", "Card (XX4321)"]) {
+      expect(cardSignal(rule, `Your Credit ${card} account debited by Rs.900`)).toBe("unsure");
+    }
+    expect(cardSignal(rule, "Payment of Rs.900 received on your Credit Card XX4321")).toBe("unsure");
+  });
+
+  it.each(LOOSE)("doesn't ask about debit cards, or the word card on its own (%s)", (rule) => {
+    expect(cardSignal(rule, "Rs.900 spent on your HDFC Bank Debit Card x4321 at SWIGGY")).toBe("bank");
+    expect(cardSignal(rule, "Rs.900 sent to CARD WORLD on 07-02-2026")).toBe("bank");
+  });
+
+  it("reads ICICI AutoPay as a card's only when the card is what paid", () => {
+    const autopay = (from: string, to: string) =>
+      cardSignal("icici-autopay-debit-v1", `Rs.649.00 debited from ${from} towards AutoPay for ${to}.`);
+    expect(autopay("ICICI Bank Credit Card XX7777", "Netflix subscription")).toBe("card");
+    expect(autopay("ICICI Bank Account XX123", "Netflix subscription")).toBe("bank");
+    expect(autopay("ICICI Bank Account XX123", "Credit Card bill")).toBe("bank");
+    expect(autopay("ICICI Bank Acct XX123 to Credit Card XX7777", "bill")).toBe("bank");
+    expect(autopay("ICICI Bank Debit Card XX123", "Netflix subscription")).toBe("bank");
+    expect(autopay("ICICI Bank Card XX7777", "Netflix subscription")).toBe("unsure");
   });
 });
 

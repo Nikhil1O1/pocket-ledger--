@@ -118,32 +118,60 @@ export async function updateAccount(
   });
 }
 
+/** What `learnAccountSide` changed: the account, and the entries it moved to the card side. */
+export interface LearnedSide {
+  accountId: string;
+  type: AccountType;
+  moved: string[];
+}
+
 /**
  * Remembers whether an account is a credit card once a message, or the user's
  * answer in review, has said so, which is what makes each card a one-time
- * question. "No" is stored as Other. A type that is already set stays. Returns
- * whether this set it, for undo.
+ * question. "No" is stored as Other. A type that is already set stays, and the
+ * result is null; otherwise it says what changed, for undo.
  */
-export async function learnAccountSide(id: string, onCard: boolean): Promise<boolean> {
+export async function learnAccountSide(id: string, onCard: boolean): Promise<LearnedSide | null> {
   const db = await getDb();
-  let learned = false;
+  const type: AccountType = onCard ? "CREDIT_CARD" : "OTHER";
+  let learned: LearnedSide | null = null;
   await db.withTransactionAsync(async () => {
     const { changes } = await db.runAsync(
       "UPDATE accounts SET type = ? WHERE id = ? AND type IS NULL",
-      [onCard ? "CREDIT_CARD" : "OTHER", id]
+      [type, id]
     );
-    learned = changes > 0;
-    if (learned && onCard) await moveEntries(db, id, true);
+    if (!changes) return;
+    const moving = onCard
+      ? await db.getAllAsync<{ id: string }>(
+          "SELECT id FROM transactions WHERE account_id = ? AND on_card = 0",
+          [id]
+        )
+      : [];
+    learned = { accountId: id, type, moved: moving.map((r) => r.id) };
+    if (onCard) await moveEntries(db, id, true);
   });
   return learned;
 }
 
-/** Undoes `learnAccountSide`: the type is unset and the entries go back. */
-export async function forgetAccountSide(id: string): Promise<void> {
+/**
+ * Undoes `learnAccountSide`: the type is unset and the entries it moved go back.
+ * A type the user has set since stays, and its entries with it.
+ */
+export async function forgetAccountSide(learned: LearnedSide): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    await db.runAsync("UPDATE accounts SET type = NULL WHERE id = ?", [id]);
-    await moveEntries(db, id, false);
+    const { changes } = await db.runAsync(
+      "UPDATE accounts SET type = NULL WHERE id = ? AND type = ?",
+      [learned.accountId, learned.type]
+    );
+    if (!changes) return;
+    for (const id of learned.moved) {
+      await db.runAsync("UPDATE transactions SET on_card = 0, updated_at = ? WHERE id = ? AND account_id = ?", [
+        Date.now(),
+        id,
+        learned.accountId,
+      ]);
+    }
   });
 }
 

@@ -57,6 +57,9 @@ export const MIXED_RULE_IDS: readonly string[] = [
   "yesbank-card-spend-rcs-v1",
 ];
 
+/** Bank rules that also match a card: the text has to say that one paid. */
+export const BANK_OR_CARD_RULE_IDS: readonly string[] = ["icici-autopay-debit-v1"];
+
 /** Card credits that are money back from a shop, not a bill payment. */
 export const CARD_REFUND_RULE_IDS: readonly string[] = [
   "hdfc-cc-refund-v1",
@@ -65,6 +68,11 @@ export const CARD_REFUND_RULE_IDS: readonly string[] = [
 
 const CARD_RULES = new Set(CARD_RULE_IDS);
 const MIXED_RULES = new Set(MIXED_RULE_IDS);
+const BANK_OR_CARD_RULES = new Set(BANK_OR_CARD_RULE_IDS);
+const REFUND_RULES = new Set(CARD_REFUND_RULE_IDS);
+
+export const isCardRefundRule = (ruleId: string | null): boolean =>
+  !!ruleId && REFUND_RULES.has(ruleId);
 
 /** Built-in rule ids end in a version ("-v1"); a user's own rules don't. */
 const BUILT_IN_RULE = /-v\d+$/;
@@ -75,11 +83,28 @@ const GENERIC_RULE_ID = "upi-generic-v1";
 const CREDIT_CARD = /\bcredit\s+card\b|\bbl(?:oc)?k\s?cc\b/i;
 const DEBIT_CARD = /\bdebit\s+card\b|\bbl(?:oc)?k\s?dc\b/i;
 
+// "debited from ICICI Bank Credit Card XX7777", not "… for Credit Card bill".
+const PAID_BY_CREDIT_CARD =
+  /\b(?:from|on|using|via)\s+(?:(?!towards\b|for\b|to\b)[\w.'-]+\s+){0,5}credit\s+card\b/i;
+
+// Money leaving a bank account: "debited from A/c XX1234", "A/c XX1234 debited".
+// "Credit Card A/c", "Credit Card XX4321 account": the card's own, so not one.
+const ACCOUNT = "(?:a\\/c|acct?|account)\\b";
+const PAID_FROM_ACCOUNT = new RegExp(
+  `\\b(?:debited|deducted|sent|paid|transferred|withdrawn)\\b[\\s\\S]{0,40}?\\bfrom\\s+(?:(?!card\\b|to\\b)[\\w.'-]+\\s+){0,5}${ACCOUNT}` +
+    `|(?<!\\bcard(?:['’]s)?\\s+(?:(?:ending|no\\.?|number|with|in)\\s+)*(?:\\(?[x*]*\\d+\\)?\\s+)?)\\b${ACCOUNT}[\\s\\S]{0,30}?\\bdebited\\b`,
+  "i"
+);
+
+// A card that paid ("on your HDFC Bank Card", "Card x4321"), not a shop's name.
+const CARD_USED =
+  /\b(?:on|using|via|with|from)\s+(?:(?!to\b|at\b)[\w.'-]+\s+){0,5}card\b|\bcard\s+(?:(?:no\.?|number|ending|with|in)\s+)*[x*]*\d{2,}/i;
+
 /**
- * - `card`: a rule that only matches credit cards, or a mixed rule whose text
+ * - `card`: a rule that only matches credit cards, or a shared rule whose text
  *   says "credit card".
  * - `unsure`: a mixed rule whose text doesn't say, or a message read by the
- *   generic fallback or a user's own rule that mentions a credit card.
+ *   generic fallback or a user's own rule that is about a card.
  * - `bank`: everything else, including "debited from A/c … towards credit card".
  */
 export function cardSignal(ruleId: string | null, body: string): CardSignal {
@@ -90,8 +115,13 @@ export function cardSignal(ruleId: string | null, body: string): CardSignal {
     if (credit === debit) return "unsure";
     return credit ? "card" : "bank";
   }
+  if (ruleId && BANK_OR_CARD_RULES.has(ruleId)) {
+    if (PAID_BY_CREDIT_CARD.test(body)) return "card";
+    return !debit && !PAID_FROM_ACCOUNT.test(body) && CARD_USED.test(body) ? "unsure" : "bank";
+  }
   const loose = !ruleId || ruleId === GENERIC_RULE_ID || !BUILT_IN_RULE.test(ruleId);
-  return loose && credit && !debit ? "unsure" : "bank";
+  if (!loose || debit || PAID_FROM_ACCOUNT.test(body)) return "bank";
+  return credit || CARD_USED.test(body) ? "unsure" : "bank";
 }
 
 /**

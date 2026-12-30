@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { BottomSheet, Button, TextField, useToast } from "@/components";
+import { BottomSheet, Button, SegmentedControl, TextField, useToast } from "@/components";
 import { setCardOwed } from "@/dao/cards";
 import { accountDisplayName } from "@/lib/account";
 import { haptics } from "@/lib/haptics";
@@ -22,17 +22,21 @@ interface CardOwedSheetProps {
 export function CardOwedSheet({ card, onClose, onSaved }: CardOwedSheetProps) {
   const toast = useToast();
   const [raw, setRaw] = useState("");
+  const [side, setSide] = useState<"owed" | "overpaid">("owed");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (card) setRaw(card.owed > 0 ? String(card.owed) : "");
+    if (!card) return;
+    setRaw(card.owed ? String(Math.abs(card.owed)) : "");
+    setSide(card.owed < 0 ? "overpaid" : "owed");
   }, [card]);
 
   const save = async () => {
     if (busy || !card || raw === "") return;
     setBusy(true);
     try {
-      await setCardOwed(card.id, parseAmount(raw));
+      const amount = parseAmount(raw);
+      await setCardOwed(card.id, side === "overpaid" ? 0 - amount : amount);
       haptics.confirm();
       onSaved();
       onClose();
@@ -46,8 +50,16 @@ export function CardOwedSheet({ card, onClose, onSaved }: CardOwedSheetProps) {
   return (
     <BottomSheet visible={card !== null} onClose={onClose} title="What do you owe now?">
       <View style={styles.body}>
+        <SegmentedControl
+          segments={[
+            { label: "I owe", value: "owed" },
+            { label: "Overpaid", value: "overpaid" },
+          ]}
+          value={side}
+          onChange={setSide}
+        />
         <TextField
-          label={card ? `Owed on ${accountDisplayName(card)} (${RUPEE})` : undefined}
+          label={card ? `${side === "overpaid" ? "Overpaid" : "Owed"} on ${accountDisplayName(card)} (${RUPEE})` : undefined}
           hint="Your bank’s app shows it. New purchases and payments adjust it from here."
           value={raw}
           onChangeText={(t) => setRaw(sanitizeAmountInput(t))}

@@ -1,4 +1,4 @@
-import type { AccountType, Channel, SenderAllowEntry } from "@/types";
+import type { AccountType, Channel, ParsedMessage, SenderAllowEntry } from "@/types";
 
 export const ACCOUNT_TYPES: { value: AccountType; label: string }[] = [
   { value: "SAVINGS", label: "Savings" },
@@ -60,4 +60,28 @@ export function deriveBank(
   const tokens = sender.toUpperCase().match(/[A-Z]{3,}/g);
   if (tokens?.length) return tokens.reduce((a, b) => (b.length >= a.length ? b : a));
   return sender;
+}
+
+/** The sender whose bank the message's account belongs to. */
+export function accountSender(
+  message: { channel: Channel; sender: string },
+  parsed: Pick<ParsedMessage, "accountFrom"> | null
+): { channel: Channel; sender: string } {
+  return parsed?.accountFrom ?? message;
+}
+
+type TypedAccount = { type: AccountType | null } | null;
+
+/** The side after picking an account: its type settles it, else it stays as it was. */
+export function sideForAccount(account: TypedAccount, onCard: boolean): boolean {
+  return account?.type ? account.type === "CREDIT_CARD" : onCard;
+}
+
+/** Whether the user has to say if an entry was on a credit card. */
+export function asksForSide(account: TypedAccount): boolean {
+  return !account?.type;
+}
+
+export function sideLabel(onCard: boolean): string {
+  return onCard ? "Credit card" : "Bank account";
 }

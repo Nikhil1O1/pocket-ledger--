@@ -206,6 +206,23 @@ describe("v8 → v9: past card entries", () => {
     ]);
   });
 
+  it("leaves a bank account alone when CRED's message was once merged into its credit", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    raw.exec(`
+      INSERT INTO accounts (id, bank, bank_key, last4, type, created_at) VALUES ('salary', 'HDFC Bank', 'hdfc bank', '6789', NULL, 0);
+      INSERT INTO transactions (id, profile_id, amount, type, timestamp, created_at, updated_at, source, account_id) VALUES
+        ('pay', 'p1', 50000, 'CREDIT', 1000, 1000, 1000, 'AUTO', 'salary'),
+        ('merged', 'p1', 2000, 'CREDIT', 1000, 1000, 1000, 'AUTO', 'salary');
+      INSERT INTO raw_messages (id, source, sender, body, received_at, hash, status, matched_rule, transaction_id, created_at) VALUES
+        ('b1', 'sms-on-open', 'AD-HDFCBK', 'Rs.2000 credited to A/c XX6789', 1000, 'hb1', 'COMMITTED', 'hdfc-credit-alert-v1', 'merged', 1000),
+        ('b2', 'sms-on-open', 'AX-CRED-S', 'credited towards your ICICI Bank Credit Card', 1000, 'hb2', 'DUPLICATE', 'cred-payment-v1', 'merged', 1000);
+      UPDATE transactions SET raw_message_id = 'b1' WHERE id = 'merged';`);
+    await migrate(db);
+    expect(cardSide(raw)).toEqual(CARD_SIDE);
+    expect(all(raw, "SELECT type FROM accounts WHERE id = 'salary'")).toEqual([{ type: null }]);
+  });
+
   it("changes nothing when it runs again", async () => {
     const { raw, db } = open();
     seedV8(raw);

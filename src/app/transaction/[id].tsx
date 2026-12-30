@@ -37,7 +37,7 @@ import {
   updateTransaction,
 } from "@/dao/transactions";
 import { categorize } from "@/ingestion/categorizer";
-import { accountDisplayName } from "@/lib/account";
+import { accountDisplayName, asksForSide, sideForAccount, sideLabel } from "@/lib/account";
 import { haptics } from "@/lib/haptics";
 import { formatAmount, groupAmountInput, parseAmount, RUPEE } from "@/lib/money";
 import { displayMerchant } from "@/lib/merchantName";
@@ -98,6 +98,9 @@ export default function TransactionModal() {
   const [reimbursement, setReimbursement] = useState(false);
   const [accountId, setAccountId] = useState<string | null>(presetAccountId);
   const [onCard, setOnCard] = useState(presetOnCard);
+  // The side before any account settled it, to go back to when the next account
+  // picked has no type.
+  const ownSide = useRef(presetOnCard);
   const [profileId, setProfileId] = useState<string | null>(currentProfileId);
   // Split state is read-only here — the split editor owns it. Kept so changing
   // the amount can warn that the existing shares no longer add up.
@@ -148,6 +151,7 @@ export default function TransactionModal() {
         setReimbursement(tx.reimbursement);
         setAccountId(tx.accountId);
         setOnCard(tx.onCard);
+        ownSide.current = tx.onCard;
         setProfileId(tx.profileId);
         originalAmount.current = tx.amount;
         setSplit(
@@ -230,10 +234,7 @@ export default function TransactionModal() {
 
   const pickAccount = (nextId: string | null) => {
     setAccountId(nextId);
-    // An account settles the side; without one it stays as it was, and the
-    // switch below appears.
-    const next = accounts.find((a) => a.id === nextId);
-    if (next) setOnCard(next.type === "CREDIT_CARD");
+    setOnCard(sideForAccount(accounts.find((a) => a.id === nextId) ?? null, ownSide.current));
   };
 
   const close = () => {
@@ -491,19 +492,23 @@ export default function TransactionModal() {
           <ListRow
             icon="Wallet"
             title="Account"
+            subtitle={selectedAccount?.type ? sideLabel(onCard) : undefined}
             value={selectedAccount ? accountDisplayName(selectedAccount) : "None"}
             chevron
             onPress={() => openSheet(setAccountSheet)}
           />
-          {accountId ? null : (
+          {accountId && !selectedAccount ? null : asksForSide(selectedAccount) ? (
             <ListRow
               icon="CreditCard"
               title="On a credit card"
               subtitle="Shows in Cards. Home counts the bill when you pay it."
               switchValue={onCard}
-              onSwitchChange={setOnCard}
+              onSwitchChange={(v) => {
+                ownSide.current = v;
+                setOnCard(v);
+              }}
             />
-          )}
+          ) : null}
           {profiles.length > 1 ? (
             <ListRow
               icon="UserCircle"

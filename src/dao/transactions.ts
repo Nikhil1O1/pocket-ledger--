@@ -327,7 +327,7 @@ export async function wipeAllData(): Promise<void> {
     await db.runAsync("DELETE FROM transactions");
     await db.runAsync("DELETE FROM tags");
     await db.runAsync("DELETE FROM raw_messages");
-    await db.runAsync("UPDATE accounts SET opening_due = 0");
+    await db.runAsync("UPDATE accounts SET opening_due = 0, opening_at = NULL");
     await db.runAsync("DELETE FROM app_kv WHERE key = ?", [CARDS_NOTICE_KEY]);
   });
   await db.execAsync("VACUUM;");
@@ -341,7 +341,7 @@ export async function wipeAllData(): Promise<void> {
  * runs only when the transaction has no account, so no stray account is
  * created for a payment that already has one.
  *
- * `onCard` is set when the later message is certainly a credit card's. It moves
+ * `onCard` is set when the later message, or its account, is a credit card's. It moves
  * a transaction that has no account to the card side: a payment gateway's SMS
  * can't say that a card paid. With an account, the side is already settled.
  */
@@ -382,6 +382,38 @@ export async function fillTransactionGaps(
       id,
     ]
   );
+}
+
+/** An entry added by itself follows its message at once; one from review doesn't. */
+const AUTO_ADD_MS = 10_000;
+
+/**
+ * Deletes an entry that was added by itself, so its message can go back to
+ * review, and points the payment's other messages at that message. Returns the
+ * message's id, or null (nothing changed) when the entry has an account, is
+ * already a card's, or the user has reviewed, edited or split it.
+ */
+export async function reopenAutoAdded(id: string): Promise<string | null> {
+  const db = await getDb();
+  let messageId: string | null = null;
+  await db.withTransactionAsync(async () => {
+    const row = await db.getFirstAsync<{ raw_message_id: string }>(
+      `SELECT t.raw_message_id FROM transactions t
+         JOIN raw_messages m ON m.id = t.raw_message_id AND m.parsed_json IS NOT NULL
+        WHERE t.id = ? AND t.source = 'AUTO' AND t.account_id IS NULL AND t.on_card = 0
+          AND t.updated_at = t.created_at AND t.created_at - m.created_at < ${AUTO_ADD_MS}
+          AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)`,
+      [id]
+    );
+    if (!row) return;
+    await db.runAsync(
+      "UPDATE raw_messages SET transaction_id = NULL, duplicate_of = ? WHERE transaction_id = ? AND id <> ?",
+      [row.raw_message_id, id, row.raw_message_id]
+    );
+    await db.runAsync("DELETE FROM transactions WHERE id = ?", [id]);
+    messageId = row.raw_message_id;
+  });
+  return messageId;
 }
 
 export async function countTransactions(): Promise<number> {

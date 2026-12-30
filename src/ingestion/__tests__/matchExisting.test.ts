@@ -270,6 +270,24 @@ describe("payments received by a credit card", () => {
     });
   });
 
+  it("never merges a refund with a bill payment, however close", () => {
+    for (const time of [T0 + 1000, T0 + DAY]) {
+      expect(decideMatch(paid({ time, refund: true }), [recorded("t1")])).toEqual({ kind: "none" });
+      expect(decideMatch(paid({ time }), [recorded("t1", { refund: true })])).toEqual({ kind: "none" });
+    }
+    expect(decideMatch(paid({ time: T0 + DAY, refund: true }), [recorded("t1", { refund: true })])).toMatchObject({
+      kind: "tx",
+      id: "t1",
+    });
+  });
+
+  it("asks about a missing card number even seconds apart", () => {
+    expect(decideMatch(paid({ time: T0 + 1000, last4: null }), [recorded("t1")])).toEqual({
+      kind: "ambiguous",
+      ids: ["t1"],
+    });
+  });
+
   it("takes two reports from one sender as two payments", () => {
     const again = paid({ ...bankSms, time: T0 + DAY });
     expect(decideMatch(again, [recorded("t1")])).toEqual({ kind: "none" });

@@ -13,11 +13,12 @@ import {
   TagInput,
 } from "@/components";
 import { parsedFromMessage } from "@/dao/rawMessages";
-import { onCardFor } from "@/ingestion/cardSide";
+import { onCardFor, withKnownSide } from "@/ingestion/cardSide";
 import { categorize, type CategorizeResult } from "@/ingestion/categorizer";
 import { normalizeMerchantName } from "@/ingestion/rules/normalize";
 import { isSelfTransfer } from "@/ingestion/selfTransfer";
 import { isAggregatorVpa } from "@/ingestion/upiClassifier";
+import { sideLabel } from "@/lib/account";
 import { formatWhen, resolveOccurredAt } from "@/lib/date";
 import { prettyMerchant } from "@/lib/merchant";
 import { groupAmountInput, parseAmount, RUPEE, sanitizeAmountInput } from "@/lib/money";
@@ -89,6 +90,7 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
   // they don't, undefined = still looking); the user's own answer wins.
   const [side, setSide] = useState<boolean | null | undefined>(undefined);
   const [answer, setAnswer] = useState<boolean | null>(null);
+  const saidCard = useRef(false); // the answer, for the lookup still running below
   const onCard = answer ?? side ?? null;
   const [catSheet, setCatSheet] = useState(false);
   const [rawExpanded, setRawExpanded] = useState(false);
@@ -125,11 +127,12 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
         merchantNorm: parsed?.merchantNorm ?? null,
         merchant: parsed?.merchant ?? null,
         type: parsed?.type ?? null,
-        card: parsed?.card,
+        card: parsed ? (await withKnownSide(message, parsed)).card : undefined,
       });
       if (!alive) return;
       setPrefill(result);
-      if (!touchedCat.current && result.categoryId) {
+      const isBill = result.matchedBy === "CARD_BILL" && !saidCard.current;
+      if (!touchedCat.current && result.categoryId && (isBill || result.matchedBy !== "CARD_BILL")) {
         setCategoryId((cur) => cur ?? result.categoryId);
       }
       if (!touchedTags.current && result.tagIds.length) {
@@ -198,6 +201,14 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
   const pickCategory = (id: string | null) => {
     touchedCat.current = true;
     setCategoryId(id);
+  };
+  const answerSide = (card: boolean) => {
+    setAnswer(card);
+    saidCard.current = card;
+    // A purchase on a card isn't the bill that pays it.
+    if (prefill?.matchedBy === "CARD_BILL" && !touchedCat.current) {
+      setCategoryId(card ? null : prefill.categoryId);
+    }
   };
   const changeTags = (names: string[]) => {
     touchedTags.current = true;
@@ -283,6 +294,12 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
           <Text style={[typography.headline, { color: colors.text }]} numberOfLines={1}>
             {displayMerchant}
           </Text>
+          {onCard === null ? null : (
+            <Text style={[typography.footnote, tabularNums, { color: colors.textSecondary }]}>
+              {sideLabel(onCard)}
+              {parsed?.accountLast4 ? ` ••${parsed.accountLast4}` : ""}
+            </Text>
+          )}
           {upiId ? (
             <Text style={[typography.footnote, tabularNums, { color: colors.textTertiary }]} numberOfLines={1}>
               {upiId}
@@ -324,12 +341,12 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
                 <Chip
                   label="Credit card"
                   selected={answer === true}
-                  onPress={() => setAnswer(true)}
+                  onPress={() => answerSide(true)}
                 />
                 <Chip
                   label="Debit card or bank"
                   selected={answer === false}
-                  onPress={() => setAnswer(false)}
+                  onPress={() => answerSide(false)}
                 />
               </View>
             </View>
@@ -424,7 +441,7 @@ export function ReviewCard({ message, siblings, onConfirm, onBatch, ref }: Revie
               icon="CreditCard"
               title="On a credit card"
               switchValue={!!onCard}
-              onSwitchChange={setAnswer}
+              onSwitchChange={answerSide}
             />
           )}
           {onCard ? null : (

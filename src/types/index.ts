@@ -303,6 +303,11 @@ export interface ParsedMessage {
   occurredAt: number | null;
   /** Credit card, bank, or unsure. Missing on messages stored before v9. */
   card?: CardSignal;
+  /**
+   * Set when `accountLast4` came from another message about the same payment:
+   * that message's sender names the bank, not this one's.
+   */
+  accountFrom?: { channel: Channel; sender: string };
 }
 
 export type RouteMatchType = "EXACT" | "CONTAINS" | "REGEX";
