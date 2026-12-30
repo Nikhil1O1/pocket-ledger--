@@ -84,7 +84,7 @@ value on its own line after HTML → text).
 | S2 | Savings debit (UPI) | DEBIT | "₹`<AMT>` debited from your slice account xx`<L4>` via UPI." + same rows as S1 | RRN | `dd-MMM-yy` |
 | S3 | Savings credit (UPI) | CREDIT | "You have received ₹`<AMT>` via UPI in your slice bank account xx`<L4>`. Avl. Bal. ₹…" + rows `Transaction date`, **`From`**, `RRN` | RRN | `dd-MMM-yy` |
 | S4 | Savings credit (other rails) | CREDIT | "You have received ₹`<AMT>` in your slice bank a/c xx`<L4>`. Aval. Bal. Rs. …!" + rows **`Transaction Date`**, **`Sender Name`**, **`Ref No.`** | Ref No. | `dd-MMM-yy` |
-| S5 | Credit card bill repayment | **IGNORE** (transfer, not recorded) | "We've received your repayment of ₹`<AMT>` for the slice credit card. The amount has been successfully credited to your card account." | — | none (use the email date) |
+| S5 | Credit card bill repayment | CREDIT, card side (since the Cards tab; ignored before) | "We've received your repayment of ₹`<AMT>` for the slice credit card. The amount has been successfully credited to your card account." | — | none (use the email date) |
 | S6 | Money moved from a slice **atom** (savings pot) into the savings account | **IGNORE** (transfer, not recorded) | "You've successfully transferred ₹`<AMT>` from your `<ATOM NAME>` atom to your slice xx`<L4>` savings account. Your `<ATOM NAME>` atom new balance is ₹…" | — | none |
 
 Subjects: "₹`<AMT>` spent on your credit card" (S1), "₹`<AMT>` debited from your
@@ -139,7 +139,7 @@ most spends, and a RuPay card that is used for UPI. All share one template.
 | I1 | Credit card spend (card) | DEBIT | "Your ICICI Bank Credit Card XX`<L4>` has been used for a transaction of INR `<AMT>` on Nov 26, 2026 at 01:02:04. Info: `<PAYEE>`. The Available Credit Limit on your card is INR …" | — | `MMM dd, yyyy 'at' hh:mm:ss` (**12-hour, no AM/PM**, see notes) |
 | I1u | Credit card spend via **UPI** (RuPay card) | DEBIT | Same sentence, but the payee field is `Info: UPI-<REF>-<PAYEE truncated to ~8 chars>.` e.g. `Info: UPI-<12 digits>-Coffee H.` | **RRN inside `Info:`** | same as I1 |
 | I2 | Reversal / refund | CREDIT | "We wish to inform you that the reversal of INR `<AMT>` has been done on your ICICI Bank Credit Card XX`<L4>` on June 04, 2026." | — | `MMMM dd, yyyy` |
-| I3 | Card bill payment received | **IGNORE** (transfer, not recorded) | "We have received payment of INR `<AMT>` on your ICICI Bank Credit Card account `<FIRST4>` XXXX XXXX `<L4>` on 02-Dec-2026." | — | `dd-MMM-yyyy` |
+| I3 | Card bill payment received | CREDIT, card side (since the Cards tab; ignored before) | "We have received payment of INR `<AMT>` on your ICICI Bank Credit Card account `<FIRST4>` XXXX XXXX `<L4>` on 02-Dec-2026." | — | `dd-MMM-yyyy` |
 
 Subjects: "Transaction alert for your ICICI Bank Credit Card" (I1, I1u **and the
 declined negative**), "Reversal processed on your ICICI Bank Credit Card
@@ -239,14 +239,14 @@ matching can use a tight window.
 | Issuer | Rules | IDs |
 |---|---|---|
 | HDFC | 8 | H1–H8 |
-| slice | 4 | S1–S4 |
+| slice | 5 | S1–S5 |
 | BoB | 2 | B1, B2 |
-| ICICI | 2 | I1 (+ I1u variant), I2 |
+| ICICI | 3 | I1 (+ I1u variant), I2, I3 |
 | YES | 1 | Y1 |
-| **Total** | **17** | |
+| **Total** | **19** | |
 
-Plus negatives (end up IGNORED): the transfer templates S5, S6 and I3 (the
-user chose not to record transfers), HDFC OTP/PIN/fingerprint/T&C notices,
+Plus negatives (end up IGNORED): the transfer template S6 (the user chose not
+to record transfers), HDFC OTP/PIN/fingerprint/T&C notices,
 slice statements/CIBIL/rate/autopay, ICICI declined/usage-control.
 
 **Built (2026-12-10)** in `src/db/seedEmailRules.ts`, seeded when email is

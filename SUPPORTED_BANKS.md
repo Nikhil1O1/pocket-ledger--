@@ -14,9 +14,9 @@ The app reads only the sender addresses below. Other emails from the same bank (
 | Bank | Sender | Read as transactions | Skipped on purpose |
 |---|---|---|---|
 | HDFC Bank | `alerts@hdfcbank.bank.in` | Credit card spend (current and older layouts); card spend without OTP; debit card spend; UPI debit; UPI credit; mandate/NACH debit (e.g. SIP); other account credits (e.g. cash deposit) | OTPs; login and app-security notices; "Account update" notices with no transaction |
-| slice | `noreply@slice.bank.in` | Credit card spend (UPI); savings debit (UPI); savings credit (UPI); savings credit (other rails) | Card bill repayments and moves from an atom (savings pot), because they're transfers between your own accounts; statements; rate updates |
+| slice | `noreply@slice.bank.in` | Credit card spend (UPI); savings debit (UPI); savings credit (UPI); savings credit (other rails); card bill repayment | Moves from an atom (savings pot), because they're transfers between your own accounts; statements; rate updates |
 | Bank of Baroda | `no-reply@bankofbaroda.bank.in` | bob World transfer within the bank; bob World NEFT | Interest certificates. BoB doesn't email UPI or card payments at all |
-| ICICI Bank (credit cards) | `credit_cards@icici.bank.in`, `credit_cards@icicibank.com` | Card spend; card spend via UPI (RuPay); reversal/refund | Bill payments received (a transfer); declined transactions; statements |
+| ICICI Bank (credit cards) | `credit_cards@icici.bank.in`, `credit_cards@icicibank.com` | Card spend; card spend via UPI (RuPay); reversal/refund; bill payment received | Declined transactions; statements |
 | YES BANK (credit cards) | `alerts@yes.bank.in` | Card spend | — |
 
 Format-by-format details, with example wording for each one, are in [`plan/features/email-templates.md`](plan/features/email-templates.md).
