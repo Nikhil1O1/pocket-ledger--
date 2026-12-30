@@ -13,6 +13,7 @@ import {
 } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import { fillTransactionGaps, reopenAutoAdded } from "@/dao/transactions";
+import { autoLinkTransfer } from "@/dao/transfers";
 import { resolveOccurredAt } from "@/lib/date";
 import { accountIdFor, autoCommitParsed, noteFor } from "./autoCommit";
 import { isAutoCommittable } from "./autoCommitRules";
@@ -172,6 +173,7 @@ async function absorbDuplicate(
         return accountId;
       },
     });
+    await autoLinkTransfer(o.transactionId, o.parsed);
     return false;
   }
   if (!o.duplicateOf) return false;

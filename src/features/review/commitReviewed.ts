@@ -8,6 +8,7 @@ import { labelCardBill } from "@/dao/cards";
 import { markCommitted, parsedFromMessage, setStatus } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import { createTransaction, deleteTransaction } from "@/dao/transactions";
+import { autoLinkTransfer } from "@/dao/transfers";
 import { accountSender, deriveBank } from "@/lib/account";
 import type { RawMessage, TransactionInput } from "@/types";
 
@@ -54,6 +55,7 @@ export async function commitReviewed(
     }
   );
   await markCommitted(message.id, txId);
+  await autoLinkTransfer(txId, parsed);
   await labelCardBill(txId);
   return { txId, newAccount, typed };
 }

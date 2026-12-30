@@ -4,6 +4,7 @@ import { markCommitted } from "@/dao/rawMessages";
 import { listAllowlist } from "@/dao/senderAllowlist";
 import { getTagNamesByIds } from "@/dao/tags";
 import { createTransaction } from "@/dao/transactions";
+import { autoLinkTransfer } from "@/dao/transfers";
 import { accountSender, deriveBank } from "@/lib/account";
 import { resolveOccurredAt } from "@/lib/date";
 import { prettyMerchant } from "@/lib/merchant";
@@ -84,6 +85,7 @@ export async function autoCommitParsed(
     }
   );
   await markCommitted(msg.id, txId);
+  await autoLinkTransfer(txId, parsed);
   await labelCardBill(txId);
   return txId;
 }

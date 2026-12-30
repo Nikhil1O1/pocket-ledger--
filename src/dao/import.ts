@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import { getDb } from "@/db/client";
 import { newId } from "@/lib/id";
 import type { ImportRow } from "@/lib/csvImport";
+import { findOrCreatePersonOn } from "./people";
 import { findOrCreateTagOn } from "./tags";
 
 export interface ImportOptions {
@@ -113,12 +114,17 @@ export async function importTransactions(
         ? await resolveCategoryId(db, row.categoryName, catCache, createdCategories)
         : null;
 
+      const transferPersonId = row.transferPerson
+        ? (await findOrCreatePersonOn(db, row.transferPerson)).id
+        : null;
+
       const id = newId();
       await db.runAsync(
         `INSERT INTO transactions
            (id, profile_id, category_id, amount, type, timestamp, note, created_at, updated_at,
-            source, raw_message_id, confidence, account_last4, excluded, account_id, on_card)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'MANUAL', NULL, NULL, NULL, ?, NULL, ?)`,
+            source, raw_message_id, confidence, account_last4, excluded, account_id, on_card,
+            transfer_person_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'MANUAL', NULL, NULL, NULL, ?, NULL, ?, ?)`,
         [
           id,
           profileId,
@@ -131,6 +137,7 @@ export async function importTransactions(
           now,
           row.excluded ? 1 : 0,
           row.onCard ? 1 : 0,
+          transferPersonId,
         ]
       );
 

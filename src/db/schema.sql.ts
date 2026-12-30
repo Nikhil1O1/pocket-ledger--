@@ -314,3 +314,26 @@ ALTER TABLE accounts ADD COLUMN opening_due REAL NOT NULL DEFAULT 0;
 export const SCHEMA_V9_OPENING_AT = `
 ALTER TABLE accounts ADD COLUMN opening_at INTEGER;
 `;
+
+/**
+ * v10 — running balances: money that goes to someone and comes back.
+ *
+ * `transfer_person_id` puts a payment on that person's balance and keeps it out
+ * of every total. `person_payees` holds the UPI IDs and names their payments are
+ * recognised by; each belongs to one person.
+ */
+export const SCHEMA_V10_TX_PERSON = `
+ALTER TABLE transactions ADD COLUMN transfer_person_id TEXT REFERENCES people(id) ON DELETE SET NULL;
+`;
+export const SCHEMA_V10_PAYEES = `
+CREATE TABLE IF NOT EXISTS person_payees (
+  kind       TEXT    NOT NULL CHECK (kind IN ('UPI','NAME')),
+  key        TEXT    NOT NULL,
+  person_id  TEXT    NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tx_transfer ON transactions(transfer_person_id)
+  WHERE transfer_person_id IS NOT NULL;
+`;

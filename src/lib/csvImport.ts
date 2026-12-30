@@ -31,6 +31,8 @@ export interface ImportRow {
   excluded: boolean;
   /** From an app export: the row belongs in the Cards tab. */
   onCard: boolean;
+  /** From an app export: whose running balance the row is on. */
+  transferPerson: string | null;
   /** transaction_id from an app-format file, used for exact dedup on re-import. */
   sourceId: string | null;
 }
@@ -294,6 +296,7 @@ export function parseImportCsv(text: string): ParseResult {
   const tagsCol = findCol(headers, "tags", "tag", "labels");
   const excludedCol = findCol(headers, "excluded", "exclude");
   const creditCardCol = findCol(headers, "credit_card");
+  const balanceCol = findCol(headers, "running_balance");
   const idCol = findCol(headers, "transaction_id", "transaction id", "id");
 
   const hasDate = dateCol >= 0 || timeCol >= 0;
@@ -363,6 +366,7 @@ export function parseImportCsv(text: string): ParseResult {
       tagNames: tagsCol >= 0 ? splitTags(at(row, tagsCol)) : [],
       excluded: isYes(at(row, excludedCol)),
       onCard: isYes(at(row, creditCardCol)),
+      transferPerson: at(row, balanceCol) || null,
       sourceId: at(row, idCol) || null,
     });
   }

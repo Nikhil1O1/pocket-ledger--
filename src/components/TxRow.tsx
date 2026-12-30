@@ -32,13 +32,15 @@ export function txRowTitle(tx: TransactionWithTags): string {
 }
 
 /**
- * Meta line: your share (when split) or the part of a payback that counts ·
+ * Meta line: your share (when split), whose running balance it is on, or the part of a payback that counts ·
  * category (only when a title is shown) · account · tags.
  */
 export function txRowSecondary(tx: TransactionWithTags): string {
   const parts: string[] = [];
   if (tx.splitCount > 0 && tx.myShare !== null) {
     parts.push(`Your share ${formatAmount(tx.myShare)}`);
+  } else if (tx.transferPersonName) {
+    parts.push(`${tx.transferPersonName}’s balance`);
   } else if (tx.reimbursement && tx.myShare) {
     parts.push(`${formatAmount(tx.myShare)} counts`);
   }
@@ -73,7 +75,9 @@ export function TxRow({
     ? "ban-outline"
     : split
       ? "people-outline"
-      : tx.reimbursement
+      : tx.transferPersonId
+        ? "ArrowsLeftRight"
+        : tx.reimbursement
         ? "arrow-undo-outline"
         : null;
 

@@ -96,6 +96,8 @@ export interface Transaction {
    * Shown only in the Cards tab; Home and Ledger count the bill payment instead.
    */
   onCard: boolean;
+  /** On this person's running balance, so in no total. Null for everything else. */
+  transferPersonId: string | null;
 }
 
 /** A transaction joined with its (optional) category and its tags. */
@@ -107,6 +109,8 @@ export interface TransactionWithTags extends Transaction {
   tags: Tag[];
   /** How many people (besides me) this is split with — 0 when unsplit. */
   splitCount: number;
+  /** Name behind `transferPersonId`. */
+  transferPersonName: string | null;
 }
 
 /** A credit card's balance: owed over all time, spent and paid in one month. */
@@ -143,6 +147,8 @@ export interface TransactionInput {
   reimbursement?: boolean;
   /** Puts the entry on the card side. Defaults to false (bank side). */
   onCard?: boolean;
+  /** Puts a new entry on this person's running balance. */
+  transferPersonId?: string | null;
 }
 
 export interface MonthlyTotals {
@@ -181,6 +187,37 @@ export interface PersonWithStats extends Person {
   openCount: number;
   /** Total ever split with this person, settled or not. */
   lifetime: number;
+  /** Payments on their running balance (kept apart from splits). */
+  transferCount: number;
+}
+
+// --- Running balances --------------------------------------------------------
+
+/** Someone money goes back and forth with, and where that stands. */
+export interface PersonBalance extends Person {
+  entries: number;
+  sent: number;
+  received: number;
+  /** Sent minus received: positive is still to come back, negative is owed by me. */
+  balance: number;
+  lastAt: number | null;
+}
+
+/** One payment on a running balance. */
+export interface TransferEntry {
+  id: string;
+  type: TxType;
+  amount: number;
+  note: string | null;
+  timestamp: number;
+  /** The balance once this payment was made. */
+  balanceAfter: number;
+}
+
+/** A UPI ID or full name that a person's payments are recognised by. */
+export interface PayeeKey {
+  kind: "UPI" | "NAME";
+  key: string;
 }
 
 /** One person's share of one transaction. */

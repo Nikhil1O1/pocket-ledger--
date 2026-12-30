@@ -13,6 +13,7 @@ import {
   MapMerchantSheet,
   type MapTarget,
 } from "@/features/merchant-map/MapMerchantSheet";
+import { useTransferLink } from "@/features/transfers/useTransferLink";
 import { normalizeMerchantName } from "@/ingestion/rules/normalize";
 import { formatWhen } from "@/lib/date";
 import { haptics } from "@/lib/haptics";
@@ -29,7 +30,7 @@ interface TxActionsOptions {
 }
 
 /**
- * What a transaction row can do (edit, split, map, exclude, delete with undo),
+ * What a transaction row can do (edit, split, running balance, map, exclude, delete with undo),
  * shared by the lists that show rows. Render `sheets` once on the screen.
  */
 export function useTxActions({ drop, reload }: TxActionsOptions) {
@@ -38,6 +39,8 @@ export function useTxActions({ drop, reload }: TxActionsOptions) {
   const bumpRefresh = useLedgerStore((s) => s.bumpRefresh);
   const [menuTx, setMenuTx] = useState<TransactionWithTags | null>(null);
   const [mapTarget, setMapTarget] = useState<MapTarget | null>(null);
+
+  const transfer = useTransferLink();
 
   const edit = (id: string) =>
     router.push({ pathname: "/transaction/[id]", params: { id } });
@@ -136,6 +139,7 @@ export function useTxActions({ drop, reload }: TxActionsOptions) {
           accountId: tx.accountId,
           reimbursement: tx.reimbursement,
           onCard: tx.onCard,
+          transferPersonId: tx.transferPersonId,
         });
         if (tx.reimbursement && tx.myShare) await setReimbursement(id, true, tx.myShare);
         bumpRefresh();
@@ -154,12 +158,31 @@ export function useTxActions({ drop, reload }: TxActionsOptions) {
           menuTx
             ? [
                 { key: "edit", label: "Edit", icon: "PencilSimple", onPress: () => edit(menuTx.id) },
-                ...(menuTx.type === "DEBIT"
+                ...(menuTx.type === "DEBIT" && !menuTx.transferPersonId
                   ? [{ key: "split", label: "Split", icon: "Users", onPress: () => split(menuTx.id) }]
                   : []),
+                ...(menuTx.transferPersonId
+                  ? [
+                      {
+                        key: "unlink",
+                        label: `Take off ${menuTx.transferPersonName}’s balance`,
+                        icon: "ArrowsLeftRight",
+                        onPress: () => transfer.unlink(menuTx),
+                      },
+                    ]
+                  : menuTx.onCard || menuTx.splitCount > 0 || menuTx.reimbursement
+                    ? []
+                    : [
+                        {
+                          key: "transfer",
+                          label: "Add to a running balance",
+                          icon: "ArrowsLeftRight",
+                          onPress: () => transfer.pick(menuTx),
+                        },
+                      ]),
                 { key: "map", label: "Map merchant", icon: "Storefront", onPress: () => map(menuTx) },
-                // Card entries are in no total to begin with.
-                ...(menuTx.onCard
+                // Card entries and running balances are in no total to begin with.
+                ...(menuTx.onCard || menuTx.transferPersonId
                   ? []
                   : [
                       {
@@ -179,6 +202,7 @@ export function useTxActions({ drop, reload }: TxActionsOptions) {
         onClose={() => setMapTarget(null)}
         onSaved={bumpRefresh}
       />
+      {transfer.sheet}
     </>
   );
 

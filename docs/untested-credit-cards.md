@@ -21,6 +21,9 @@ Blocked by: no phone or emulator was connected to the Mac.
 - [ ] **A real card SMS and a real bill payment.** Expected: the purchase is in Cards only; the bill payment counts once on Home.
   **Result:**
 
+- [ ] **Running balances.** Expected: the update adds them without losing data (`src/db/migrations.ts`, database v10). In Ledger, long-press a real payment, choose "Add to a running balance" and pick a person. The next payment to them joins by itself. The first payment back from them may need adding once, because banks often name the sender differently.
+  **Result:**
+
 ## Seen in a desktop browser with sample data
 
 - [x] Review labels, Edit label, and the "Overpaid" balance on Cards.

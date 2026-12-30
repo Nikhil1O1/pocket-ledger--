@@ -14,6 +14,7 @@ interface PersonPickerSheetProps {
   /** Person ids already in the split — shown checked, tap to remove. */
   selectedIds: string[];
   onToggle: (person: Person) => void;
+  title?: string;
 }
 
 /**
@@ -26,6 +27,7 @@ export function PersonPickerSheet({
   onClose,
   selectedIds,
   onToggle,
+  title = "Split with",
 }: PersonPickerSheetProps) {
   const { colors } = useTheme();
   const [people, setPeople] = useState<Person[]>([]);
@@ -64,7 +66,7 @@ export function PersonPickerSheet({
   };
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} title="Split with">
+    <BottomSheet visible={visible} onClose={onClose} title={title}>
       <View style={styles.body}>
         <TextInput
           value={query}

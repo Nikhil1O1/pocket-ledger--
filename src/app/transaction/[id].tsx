@@ -27,6 +27,7 @@ import {
   useToast,
 } from "@/components";
 import { listAccounts } from "@/dao/accounts";
+import { getPerson } from "@/dao/people";
 import { getRawMessage, parsedFromMessage } from "@/dao/rawMessages";
 import { updateRoute } from "@/dao/merchantRoutes";
 import { findOrCreateTag } from "@/dao/tags";
@@ -36,6 +37,9 @@ import {
   getTransaction,
   updateTransaction,
 } from "@/dao/transactions";
+import { linkTransfer, unlinkTransfer } from "@/dao/transfers";
+import { PersonPickerSheet } from "@/features/split/PersonPickerSheet";
+import { offerEarlier } from "@/features/transfers/useTransferLink";
 import { categorize } from "@/ingestion/categorizer";
 import { accountDisplayName, asksForSide, sideForAccount, sideLabel } from "@/lib/account";
 import { haptics } from "@/lib/haptics";
@@ -70,10 +74,17 @@ function rawFromNumber(n: number): string {
 }
 
 export default function TransactionModal() {
-  // `onCard` and `accountId` preset a new entry added from the Cards tab.
-  const params = useLocalSearchParams<{ id: string; onCard?: string; accountId?: string }>();
+  // `onCard` and `accountId` preset a new entry added from the Cards tab,
+  // `transferPersonId` one added from a running balance.
+  const params = useLocalSearchParams<{
+    id: string;
+    onCard?: string;
+    accountId?: string;
+    transferPersonId?: string;
+  }>();
   const presetOnCard = params.onCard === "1";
   const presetAccountId = params.accountId ?? null;
+  const presetPersonId = params.transferPersonId ?? null;
   const id = params.id;
   const isEdit = id !== "new";
   const router = useRouter();
@@ -101,6 +112,9 @@ export default function TransactionModal() {
   // The side before any account settled it, to go back to when the next account
   // picked has no type.
   const ownSide = useRef(presetOnCard);
+  // Whose running balance this is on. Never together with a card, split or payback.
+  const [person, setPerson] = useState<{ id: string; name: string } | null>(null);
+  const originalPersonId = useRef<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(currentProfileId);
   // Split state is read-only here — the split editor owns it. Kept so changing
   // the amount can warn that the existing shares no longer add up.
@@ -112,6 +126,7 @@ export default function TransactionModal() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [catSheet, setCatSheet] = useState(false);
   const [accountSheet, setAccountSheet] = useState(false);
+  const [personSheet, setPersonSheet] = useState(false);
   const [profileSheet, setProfileSheet] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rawSms, setRawSms] = useState<{ sender: string; body: string; isEmail: boolean } | null>(
@@ -135,6 +150,10 @@ export default function TransactionModal() {
   }, []);
 
   useEffect(() => {
+    if (!isEdit && presetPersonId) getPerson(presetPersonId).then(setPerson);
+  }, [isEdit, presetPersonId]);
+
+  useEffect(() => {
     if (!isEdit) return;
     let active = true;
     (async () => {
@@ -152,6 +171,10 @@ export default function TransactionModal() {
         setAccountId(tx.accountId);
         setOnCard(tx.onCard);
         ownSide.current = tx.onCard;
+        setPerson(
+          tx.transferPersonId ? { id: tx.transferPersonId, name: tx.transferPersonName ?? "" } : null
+        );
+        originalPersonId.current = tx.transferPersonId;
         setProfileId(tx.profileId);
         originalAmount.current = tx.amount;
         setSplit(
@@ -170,6 +193,7 @@ export default function TransactionModal() {
           reimbursement: tx.reimbursement,
           accountId: tx.accountId,
           onCard: tx.onCard,
+          personId: tx.transferPersonId,
           profileId: tx.profileId,
         });
         if (tx.source === "AUTO" && tx.rawMessageId) {
@@ -203,10 +227,12 @@ export default function TransactionModal() {
   const category = categories.find((c) => c.id === categoryId) ?? null;
   const profile = profiles.find((p) => p.id === profileId) ?? null;
   const selectedAccount = accounts.find((a) => a.id === accountId) ?? null;
+  // On a card the choice doesn't apply; the pick is kept in case the account changes back.
+  const balance = onCard ? null : person;
   const moreSummary = [
     tagNames.length ? `${tagNames.length} tag${tagNames.length > 1 ? "s" : ""}` : null,
-    excluded && !onCard ? "Excluded" : null,
-    reimbursement && !onCard ? "Payback" : null,
+    excluded && !onCard && !balance ? "Excluded" : null,
+    reimbursement && !onCard && !balance ? "Payback" : null,
     rawSms ? (rawSms.isEmail ? "Email" : "SMS") : null,
   ]
     .filter(Boolean)
@@ -217,7 +243,7 @@ export default function TransactionModal() {
       if (editSnapshot.current == null) return false;
       return (
         editSnapshot.current !==
-        JSON.stringify({ amountRaw, type, categoryId, tagNames, timestamp, note, excluded, reimbursement, accountId, onCard, profileId })
+        JSON.stringify({ amountRaw, type, categoryId, tagNames, timestamp, note, excluded, reimbursement, accountId, onCard, personId: person?.id ?? null, profileId })
       );
     }
     return (
@@ -228,6 +254,7 @@ export default function TransactionModal() {
       reimbursement ||
       accountId !== presetAccountId ||
       onCard !== presetOnCard ||
+      (person?.id ?? null) !== presetPersonId ||
       categoryId !== lastCategoryId
     );
   })();
@@ -291,12 +318,22 @@ export default function TransactionModal() {
       excluded,
       accountId,
       // A friend's payback lands in a bank account, never on a card.
-      reimbursement: reimbursement && !onCard,
+      reimbursement: reimbursement && !onCard && !balance,
       onCard,
+      transferPersonId: balance?.id ?? null,
     };
     try {
-      if (isEdit) await updateTransaction(id, input, { clearSplit });
-      else await createTransaction(input);
+      if (isEdit) {
+        await updateTransaction(id, input, { clearSplit });
+        if (!balance) {
+          if (originalPersonId.current) await unlinkTransfer(id);
+        } else if (balance.id !== originalPersonId.current) {
+          const linked = await linkTransfer(id, balance.id);
+          if (linked) offerEarlier(linked, balance, bumpRefresh);
+        }
+      } else {
+        await createTransaction(input);
+      }
       // Opt-in: re-point the rule that mis-categorized this auto row.
       if (isEdit && updateRule && matchedRoute) {
         const tagIds: string[] = [];
@@ -518,7 +555,17 @@ export default function TransactionModal() {
               onPress={() => openSheet(setProfileSheet)}
             />
           ) : null}
-          {isEdit ? (
+          {onCard || split || (reimbursement && !person) ? null : (
+            <ListRow
+              icon="ArrowsLeftRight"
+              title="Running balance"
+              subtitle={person ? "Not counted in Home" : undefined}
+              value={person?.name ?? "None"}
+              chevron
+              onPress={() => openSheet(setPersonSheet)}
+            />
+          )}
+          {isEdit && !balance ? (
             <ListRow
               icon="Users"
               title="Split"
@@ -556,8 +603,8 @@ export default function TransactionModal() {
                   <TagInput bare value={tagNames} onChange={setTagNames} />
                 </View>
               </ListRow>
-              {/* Card entries are in no total, so neither switch means anything there. */}
-              {onCard ? null : (
+              {/* Card entries and running balances are in no total, so neither switch means anything there. */}
+              {onCard || balance ? null : (
                 <ListRow
                   icon="Prohibit"
                   title="Exclude from totals"
@@ -566,7 +613,7 @@ export default function TransactionModal() {
                   onSwitchChange={setExcluded}
                 />
               )}
-              {type === "CREDIT" && !onCard ? (
+              {type === "CREDIT" && !onCard && !balance ? (
                 <ListRow
                   icon="HandCoins"
                   title="Someone paying me back"
@@ -651,6 +698,16 @@ export default function TransactionModal() {
         accounts={accounts}
         selectedId={accountId}
         onSelect={pickAccount}
+      />
+      <PersonPickerSheet
+        visible={personSheet}
+        onClose={() => setPersonSheet(false)}
+        title="Running balance with"
+        selectedIds={person ? [person.id] : []}
+        onToggle={(p) => {
+          setPerson(p.id === person?.id ? null : { id: p.id, name: p.name });
+          setPersonSheet(false);
+        }}
       />
     </View>
   );

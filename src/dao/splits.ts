@@ -64,11 +64,12 @@ export async function saveSplit(
   const db = await getDb();
   const others = entries.filter((e) => e.personId && toPaise(e.amount) > 0);
 
-  const tx = await db.getFirstAsync<{ amount: number }>(
-    "SELECT amount FROM transactions WHERE id = ?",
+  const tx = await db.getFirstAsync<{ amount: number; transfer_person_id: string | null }>(
+    "SELECT amount, transfer_person_id FROM transactions WHERE id = ?",
     [txId]
   );
   if (!tx) throw new Error("Transaction not found");
+  if (tx.transfer_person_id) throw new Error("This payment is on a running balance");
   if (toPaise(myShare) < 0) {
     throw new Error("Your share can't be negative");
   }
@@ -336,7 +337,7 @@ export async function listReimbursementCandidates(
     `SELECT id, amount, note, timestamp
        FROM transactions
       WHERE type = 'CREDIT' AND reimbursement = 0 AND on_card = 0
-        AND my_share IS NULL AND timestamp >= ?
+        AND transfer_person_id IS NULL AND my_share IS NULL AND timestamp >= ?
       ORDER BY timestamp DESC
       LIMIT ?`,
     [since, limit]

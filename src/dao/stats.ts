@@ -19,10 +19,13 @@ const MY_SHARE = "COALESCE(t.my_share, t.amount)";
  *    payback would double it). The part of a payback that repaid card purchases
  *    (its `my_share`) does count, since their bill counts in full.
  *
+ *  - not on a running balance: that money is expected back, so sending it isn't
+ *    spending and its return isn't income.
+ *
  * `countedNet` in lib/totals.ts is the same rule for rows already loaded.
  */
 const COUNTED =
-  "t.excluded = 0 AND t.on_card = 0 AND (t.reimbursement = 0 OR t.my_share > 0)";
+  "t.excluded = 0 AND t.on_card = 0 AND t.transfer_person_id IS NULL AND (t.reimbursement = 0 OR t.my_share > 0)";
 
 /** Income (CREDIT), expense (DEBIT) and net for a profile within [startTs, endTs). */
 export async function getMonthlyTotals(

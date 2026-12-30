@@ -2,7 +2,7 @@ import type { Transaction } from "@/types";
 
 type NetFields = Pick<
   Transaction,
-  "type" | "amount" | "myShare" | "excluded" | "reimbursement" | "onCard"
+  "type" | "amount" | "myShare" | "excluded" | "reimbursement" | "onCard" | "transferPersonId"
 >;
 
 /**
@@ -11,7 +11,7 @@ type NetFields = Pick<
  * so the Ledger's day totals add up to the month's.
  */
 export function countedNet(t: NetFields): number {
-  if (t.excluded || t.onCard) return 0;
+  if (t.excluded || t.onCard || t.transferPersonId) return 0;
   if (t.reimbursement && !t.myShare) return 0;
   const mine = t.myShare ?? t.amount;
   return t.type === "CREDIT" ? mine : -mine;

@@ -40,7 +40,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="split"
         options={{
-          title: "Split",
+          title: "People",
           tabBarIcon: ({ color, focused }) => (
             <AppIcon name="Users" color={color} size={24} weight={focused ? "fill" : "regular"} />
           ),

@@ -3,7 +3,10 @@ import {
   ArrowCounterClockwiseIcon as ArrowCounterClockwise,
   ArrowRightIcon as ArrowRight,
   ArrowsClockwiseIcon as ArrowsClockwise,
+  ArrowDownLeftIcon as ArrowDownLeft,
   ArrowsLeftRightIcon as ArrowsLeftRight,
+  ArrowUpRightIcon as ArrowUpRight,
+  AtIcon as At,
   ArrowUUpLeftIcon as ArrowUUpLeft,
   BasketIcon as Basket,
   BookmarkSimpleIcon as BookmarkSimple,
@@ -116,7 +119,7 @@ type PhosphorIcon = ComponentType<IconProps>;
  * which matches Ionicons' solid look.
  */
 const REGISTRY: Record<string, PhosphorIcon> = {
-  AirplaneTilt, Bank, ArrowCounterClockwise, ArrowRight, ArrowsClockwise, ArrowsLeftRight,
+  AirplaneTilt, At, Bank, ArrowCounterClockwise, ArrowDownLeft, ArrowUpRight, ArrowRight, ArrowsClockwise, ArrowsLeftRight,
   ArrowUUpLeft, Basket, BookmarkSimple, BookOpen, Briefcase, Bus, CaretDown, CaretLeft,
   CaretRight, CaretUp, Car, ChartLineUp, ChartPie, Check, CheckCircle, Checks, Circle,
   ClockCounterClockwise, Cloud, CloudArrowUp, Coffee, Cpu, CreditCard, Database,

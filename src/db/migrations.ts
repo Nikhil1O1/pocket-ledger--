@@ -12,6 +12,8 @@ import {
   SCHEMA_V8_RAW_MESSAGES,
   SCHEMA_V8_RULES_CHANNEL,
   SCHEMA_V8_TX_REF,
+  SCHEMA_V10_PAYEES,
+  SCHEMA_V10_TX_PERSON,
   SCHEMA_V9_ON_CARD,
   SCHEMA_V9_OPENING_AT,
   SCHEMA_V9_OPENING_DUE,
@@ -137,6 +139,16 @@ const MIGRATIONS: Migration[] = [
         await db.execAsync(SCHEMA_V9_OPENING_AT);
       }
       await backfillCardSide(db);
+    },
+  },
+  {
+    // v10: running balances with people (payments that should come back).
+    version: 10,
+    up: async (db) => {
+      if (!(await columnExists(db, "transactions", "transfer_person_id"))) {
+        await db.execAsync(SCHEMA_V10_TX_PERSON);
+      }
+      await db.execAsync(SCHEMA_V10_PAYEES);
     },
   },
 ];

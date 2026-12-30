@@ -126,7 +126,7 @@ const BILL_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 const IS_PAYMENT = `p.on_card = 1 AND p.type = 'CREDIT'
   AND NOT EXISTS (SELECT 1 FROM raw_messages m WHERE m.id = p.raw_message_id
                      AND m.matched_rule IN (${CARD_REFUND_RULE_IDS.map((id) => `'${id}'`).join(", ")}))`;
-const IS_DEBIT_NEAR = `d.on_card = 0 AND d.type = 'DEBIT' AND d.profile_id = p.profile_id
+const IS_DEBIT_NEAR = `d.on_card = 0 AND d.transfer_person_id IS NULL AND d.type = 'DEBIT' AND d.profile_id = p.profile_id
   AND ABS(d.amount - p.amount) < 0.005 AND ABS(d.timestamp - p.timestamp) <= ${BILL_WINDOW_MS}`;
 
 /**

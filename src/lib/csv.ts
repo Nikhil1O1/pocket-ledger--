@@ -20,6 +20,7 @@ const HEADER = [
   "excluded",
   "reimbursement",
   "credit_card",
+  "running_balance",
   "transaction_id",
 ] as const;
 
@@ -47,7 +48,8 @@ function field(value: string | null | undefined, guard: boolean): string {
  * splitting (equal to `amount` when unsplit) — sum that column, not
  * `signed_amount`, to reconcile against the in-app totals. Rows with
  * `credit_card` = yes are in the Cards tab and count toward no total: the bank
- * debit that pays the bill does. Who a transaction was split with isn't
+ * debit that pays the bill does. `running_balance` names the person whose balance
+ * a payment is on; those count toward no total either. Who a transaction was split with isn't
  * exported: that's a per-person shape, not a per-row one.
  */
 export function buildCSV(
@@ -75,6 +77,7 @@ export function buildCSV(
         field(r.excluded ? "yes" : "no", false),
         field(r.reimbursement ? "yes" : "no", false),
         field(r.onCard ? "yes" : "no", false),
+        field(r.transferPersonName, true),
         field(r.id, false),
       ].join(",")
     );

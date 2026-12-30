@@ -101,7 +101,7 @@ describe("migrate", () => {
     await migrate(db);
     const v = raw.prepare("PRAGMA user_version").get() as { user_version: number };
     expect(v.user_version).toBe(LATEST_VERSION);
-    expect(LATEST_VERSION).toBe(9);
+    expect(LATEST_VERSION).toBe(10);
     const cols = all(raw, "PRAGMA table_info(raw_messages)").map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["channel", "subject", "duplicate_of"]));
   });
@@ -238,5 +238,26 @@ describe("v8 → v9: past card entries", () => {
     const { raw, db } = open();
     await migrate(db);
     expect(all(raw, "SELECT key FROM app_kv")).toEqual([]);
+  });
+});
+
+describe("v9 → v10", () => {
+  it("adds running balances without touching what is there, and can run twice", async () => {
+    const { raw, db } = open();
+    seedV8(raw);
+    await migrate(db);
+    raw.exec(`
+      DROP INDEX idx_tx_transfer; DROP TABLE person_payees;
+      ALTER TABLE transactions DROP COLUMN transfer_person_id;
+      PRAGMA user_version = 9`);
+    const before = all(raw, "SELECT * FROM transactions ORDER BY id");
+    await migrate(db);
+    raw.exec("PRAGMA user_version = 9");
+    await migrate(db);
+    expect(all(raw, "SELECT * FROM transactions ORDER BY id")).toEqual(
+      before.map((t) => ({ ...t, transfer_person_id: null }))
+    );
+    expect(all(raw, "PRAGMA foreign_key_check")).toEqual([]);
+    expect(all(raw, "SELECT * FROM person_payees")).toEqual([]);
   });
 });

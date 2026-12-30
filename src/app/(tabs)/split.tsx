@@ -14,8 +14,10 @@ import {
   ListRow,
   PressScale,
   Screen,
+  SegmentedControl,
 } from "@/components";
 import { listPeopleWithStats } from "@/dao/people";
+import { BalancesPane } from "@/features/transfers/BalancesPane";
 import { PersonEditorSheet } from "@/features/split/PersonEditorSheet";
 import { formatAmount } from "@/lib/money";
 import { useLedgerStore } from "@/store/ledgerStore";
@@ -23,7 +25,8 @@ import { tabularNums, typography, useTheme } from "@/theme";
 import type { PersonWithStats } from "@/types";
 
 /**
- * Balances across everyone you've split with. Deliberately not month-scoped like
+ * Money between me and other people, in two parts that never mix: shares of split
+ * bills, and running balances (money sent that should come back). Deliberately not month-scoped like
  * Home and Ledger: money owed doesn't reset in April, and hiding an old debt
  * behind a month switcher is how split tracking quietly fails.
  */
@@ -36,9 +39,11 @@ export default function SplitTab() {
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [view, setView] = useState<"SPLIT" | "BALANCE">("SPLIT");
 
   const load = useCallback(async () => {
-    setPeople(await listPeopleWithStats());
+    // Someone with only a running balance has nothing to show under Split bills.
+    setPeople((await listPeopleWithStats()).filter((p) => p.lifetime > 0 || p.transferCount === 0));
     setLoading(false);
   }, []);
 
@@ -55,8 +60,9 @@ export default function SplitTab() {
   const openPerson = (id: string) => router.push({ pathname: "/person/[id]", params: { id } });
 
   const header = (
+    <>
     <LargeTitle
-      title="Split"
+      title="People"
       right={
         <PressScale
           accessibilityRole="button"
@@ -69,6 +75,16 @@ export default function SplitTab() {
         </PressScale>
       }
     />
+    <SegmentedControl
+      segments={[
+        { label: "Split bills", value: "SPLIT" },
+        { label: "Running balance", value: "BALANCE" },
+      ]}
+      value={view}
+      onChange={setView}
+      style={styles.segments}
+    />
+    </>
   );
 
   const editor = (
@@ -79,6 +95,15 @@ export default function SplitTab() {
       onSaved={load}
     />
   );
+
+  if (view === "BALANCE") {
+    return (
+      <Screen>
+        {header}
+        <BalancesPane adding={addOpen} onAddingDone={() => setAddOpen(false)} />
+      </Screen>
+    );
+  }
 
   if (loading) return <Screen>{header}</Screen>;
 
@@ -185,6 +210,7 @@ export default function SplitTab() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  segments: { marginHorizontal: 20, marginBottom: 8 },
   content: { paddingHorizontal: 20, paddingTop: 8, gap: 20, paddingBottom: 40 },
   headerBtn: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   subRow: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start" },

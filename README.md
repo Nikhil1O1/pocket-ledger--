@@ -15,6 +15,7 @@ Most Indian banks send a message for every payment. Pocket Ledger reads those me
 - **Learning:** "Remember this merchant" maps a payee to a category, so the next payment to them is categorised for you.
 - **Credit cards:** a Cards tab shows what each card owes, with its purchases, refunds and payments. Home counts a card's money once, in the month you pay the bill.
 - **Splitting:** split a transaction with people. Totals count only your share, and paybacks are tracked.
+- **Running balances:** put payments to and from someone on their balance to see if the money has come back. They stay in the Ledger but count toward no total, and later payments with the same UPI ID or name join by themselves.
 - **Your own parsing rules:** paste a message the app can't read and build a rule from it.
 - **Backup and restore:** the whole database in one file. CSV import and export too.
 

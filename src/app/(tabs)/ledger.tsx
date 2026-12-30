@@ -261,7 +261,7 @@ export default function LedgerScreen() {
               onPress={() => actions.edit(item.id)}
               onLongPress={() => actions.openMenu(item)}
               onDelete={() => actions.remove(item)}
-              onSplit={() => actions.split(item.id)}
+              onSplit={item.transferPersonId ? undefined : () => actions.split(item.id)}
             />
           )}
           renderSectionHeader={({ section }) => (

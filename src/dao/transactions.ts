@@ -32,6 +32,8 @@ interface TxJoinRow {
   my_share: number | null;
   reimbursement: number;
   on_card: number;
+  transfer_person_id: string | null;
+  transfer_person_name: string | null;
   split_count: number;
   category_name: string | null;
   category_color: string | null;
@@ -46,13 +48,15 @@ const SELECT_TX = `
   SELECT t.id, t.profile_id, t.category_id, t.amount, t.type, t.timestamp,
          t.note, t.created_at, t.updated_at, t.excluded,
          t.source, t.raw_message_id, t.confidence, t.account_last4, t.account_id,
-         t.my_share, t.reimbursement, t.on_card,
+         t.my_share, t.reimbursement, t.on_card, t.transfer_person_id,
+         tp.name AS transfer_person_name,
          (SELECT COUNT(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
          c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
          a.bank AS acc_bank, a.last4 AS acc_last4, a.type AS acc_type, a.label AS acc_label
     FROM transactions t
     LEFT JOIN categories c ON c.id = t.category_id
-    LEFT JOIN accounts a ON a.id = t.account_id`;
+    LEFT JOIN accounts a ON a.id = t.account_id
+    LEFT JOIN people tp ON tp.id = t.transfer_person_id`;
 
 const mapTx = (r: TxJoinRow, tags: Tag[]): TransactionWithTags => ({
   id: r.id,
@@ -73,6 +77,8 @@ const mapTx = (r: TxJoinRow, tags: Tag[]): TransactionWithTags => ({
   myShare: r.my_share,
   reimbursement: r.reimbursement === 1,
   onCard: r.on_card === 1,
+  transferPersonId: r.transfer_person_id,
+  transferPersonName: r.transfer_person_name,
   splitCount: r.split_count,
   categoryName: r.category_name,
   categoryColor: r.category_color,
@@ -202,8 +208,9 @@ export async function createTransaction(
     await db.runAsync(
       `INSERT INTO transactions
          (id, profile_id, category_id, amount, type, timestamp, note, created_at, updated_at,
-          source, raw_message_id, confidence, account_last4, excluded, account_id, reimbursement, on_card, ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          source, raw_message_id, confidence, account_last4, excluded, account_id, reimbursement, on_card, ref,
+          transfer_person_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.profileId,
@@ -223,6 +230,7 @@ export async function createTransaction(
         input.reimbursement ? 1 : 0,
         input.onCard ? 1 : 0,
         normalizeRef(meta.ref),
+        input.transferPersonId ?? null,
       ]
     );
     await setTxTags(db, id, input.tagNames);
