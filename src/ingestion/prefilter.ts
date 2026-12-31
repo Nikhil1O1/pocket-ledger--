@@ -14,7 +14,8 @@ const NEGATIVE =
  * because bank email footers routinely say things like "never share your OTP"
  * or "do not reply", which must not sink real alerts. Each line is a mail an
  * alert sender also sends (email-templates.md "Negatives"), including the
- * transfer templates the user chose not to record (S5, S6, I3).
+ * transfer template the user chose not to record (S6). Payments received by a
+ * card (S5, I3) do get through: they lower what the card owes.
  */
 const EMAIL_NEGATIVE = new RegExp(
   [
@@ -32,14 +33,11 @@ const EMAIL_NEGATIVE = new RegExp(
     String.raw`\bcibil\b`,
     String.raw`interest rate (?:is now|has (?:also )?(?:increased|decreased|changed))`,
     String.raw`autopay is scheduled`,
-    // Transfers, not recorded: slice card repayment (S5), atom → savings (S6)
-    String.raw`received your repayment`,
+    // Transfer, not recorded: slice atom → savings (S6)
     String.raw`from your .{1,60}? atom to your`,
-    // ICICI: declined alerts carry an amount; usage control; bill payment (I3)
+    // ICICI: declined alerts carry an amount; usage control
     String.raw`has been declined`,
     String.raw`usage control`,
-    String.raw`received payment of (?:inr|rs\.?|₹)`,
-    String.raw`payment (?:of (?:inr|rs\.?|₹) ?[\d,.]+ )?received on your icici bank credit card`,
   ].join("|"),
   "i"
 );

@@ -16,9 +16,9 @@ const entry = (pattern: string, channel: SenderAllowEntry["channel"]): SenderAll
 const EMAIL_ALLOW: SenderAllowEntry[] = EMAIL_SENDER_SEEDS.map((s) => entry(s.pattern, "EMAIL"));
 const SMS_ALLOW: SenderAllowEntry[] = [entry("*HDFCBK", "SMS")];
 
-/** Look-alikes (NEG-*) and the transfer templates: never become transactions. */
+/** Look-alikes (NEG-*) and slice's own transfer notice (S6): never become transactions. */
 const isRejected = (template: string) =>
-  template.startsWith("NEG-") || ["S5", "S6", "I3"].includes(template);
+  template.startsWith("NEG-") || template === "S6";
 
 const fixtures = allFixtures();
 const asEmail = (f: (typeof fixtures)[number]) => ({
@@ -43,9 +43,9 @@ describe("email prefilter on the fixtures", () => {
     }
   );
 
-  it("keeps 18 fixtures (17 templates, I1u is a variant of I1) and rejects 8", () => {
+  it("keeps 20 fixtures (19 templates, I1u is a variant of I1) and rejects 6", () => {
     const kept = fixtures.filter((f) => prefilterMessage(asEmail(f), EMAIL_ALLOW));
-    expect(kept).toHaveLength(18);
+    expect(kept).toHaveLength(20);
   });
 });
 
@@ -93,9 +93,12 @@ describe("email negatives", () => {
   const ok = (subject: string, body: string) =>
     prefilterMessage({ sender: "alerts@hdfcbank.bank.in", subject, body, channel: "EMAIL" }, EMAIL_ALLOW);
 
+  it("lets a payment received by a credit card through, for the Cards tab", () => {
+    expect(ok("Payment of INR 2,000.00 received on your ICICI Bank Credit Card XX7777", "Rs. 2,000.00")).toBe(true);
+  });
+
   it("checks the subject too", () => {
     expect(ok("Your November slice bank statement is here", "Rs. 10 interest earned")).toBe(false);
-    expect(ok("Payment of INR 2,000.00 received on your ICICI Bank Credit Card XX7777", "Rs. 2,000.00")).toBe(false);
   });
 
   it("is not tripped by footer phrases that sink SMS", () => {

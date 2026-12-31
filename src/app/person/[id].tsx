@@ -176,9 +176,16 @@ export default function PersonScreen() {
   const confirmDelete = () =>
     Alert.alert(
       `Delete ${person.name}?`,
-      person.lifetime > 0
-        ? `Their shares (${formatAmount(person.lifetime)} in total) go back to counting as your own spending.`
-        : "",
+      [
+        person.lifetime > 0
+          ? `Their shares (${formatAmount(person.lifetime)} in total) go back to counting as your own spending.`
+          : null,
+        person.transferCount > 0
+          ? "Their running balance ends, and its payments count in your totals again."
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -296,6 +303,18 @@ export default function PersonScreen() {
           <Button label="Settle up" icon="Checks" onPress={() => setSettleOpen(true)} fullWidth />
         ) : null}
 
+        {person.transferCount > 0 ? (
+          <ListGroup>
+            <ListRow
+              icon="ArrowsLeftRight"
+              title="Running balance"
+              subtitle="Kept apart from splits"
+              chevron
+              onPress={() => router.push({ pathname: "/transfers/[id]", params: { id: person.id } })}
+            />
+          </ListGroup>
+        ) : null}
+
         {lines.length === 0 ? (
           <EmptyState
             icon="Receipt"
@@ -323,6 +342,7 @@ export default function PersonScreen() {
         personId={person.id}
         personName={person.name}
         outstanding={person.outstanding}
+        hasCardSplits={open.some((l) => l.txOnCard)}
         onSettled={afterSettle}
       />
       <PersonEditorSheet

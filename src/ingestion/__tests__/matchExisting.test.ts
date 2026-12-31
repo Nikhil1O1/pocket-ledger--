@@ -25,6 +25,7 @@ function subject(over: Partial<MatchSubject> = {}): MatchSubject {
     ref: null,
     upiId: null,
     merchantNorm: null,
+    card: null,
     ...over,
   };
 }
@@ -40,6 +41,7 @@ function cand(over: Partial<MatchCandidate> & { id: string }): MatchCandidate {
     ref: null,
     upiId: null,
     merchantNorm: null,
+    card: null,
     seen: [bankSms],
     ...over,
   };
@@ -245,5 +247,60 @@ describe("fillParsedGaps", () => {
 
   it("returns null when nothing changes", () => {
     expect(fillParsedGaps(base, base)).toBeNull();
+  });
+});
+
+describe("payments received by a credit card", () => {
+  const DAY = 24 * 60 * MIN;
+  const paid = (over: Partial<MatchSubject> = {}) =>
+    subject({ type: "CREDIT", card: "card", amount: 2000, last4: "7777", ...over });
+  const recorded = (id: string, over: Partial<MatchCandidate> = {}) =>
+    cand({ id, type: "CREDIT", card: "card", amount: 2000, last4: "7777", ...over });
+
+  it("merges another sender's report of the same card, up to 3 days later", () => {
+    expect(decideMatch(paid({ time: T0 + 2 * DAY }), [recorded("t1")])).toMatchObject({ kind: "tx", id: "t1" });
+    expect(decideMatch(paid({ time: T0 + 4 * DAY }), [recorded("t1")])).toEqual({ kind: "none" });
+    expect(decideMatch(paid({ time: T0 + DAY, last4: "8888" }), [recorded("t1")])).toEqual({ kind: "none" });
+  });
+
+  it("leaves it to the user when a message doesn't name the card", () => {
+    expect(decideMatch(paid({ time: T0 + DAY, last4: null }), [recorded("t1")])).toEqual({
+      kind: "ambiguous",
+      ids: ["t1"],
+    });
+  });
+
+  it("never merges a refund with a bill payment, however close", () => {
+    for (const time of [T0 + 1000, T0 + DAY]) {
+      expect(decideMatch(paid({ time, refund: true }), [recorded("t1")])).toEqual({ kind: "none" });
+      expect(decideMatch(paid({ time }), [recorded("t1", { refund: true })])).toEqual({ kind: "none" });
+    }
+    expect(decideMatch(paid({ time: T0 + DAY, refund: true }), [recorded("t1", { refund: true })])).toMatchObject({
+      kind: "tx",
+      id: "t1",
+    });
+  });
+
+  it("asks about a missing card number even seconds apart", () => {
+    expect(decideMatch(paid({ time: T0 + 1000, last4: null }), [recorded("t1")])).toEqual({
+      kind: "ambiguous",
+      ids: ["t1"],
+    });
+  });
+
+  it("takes two reports from one sender as two payments", () => {
+    const again = paid({ ...bankSms, time: T0 + DAY });
+    expect(decideMatch(again, [recorded("t1")])).toEqual({ kind: "none" });
+  });
+
+  it("never merges with money a bank account received", () => {
+    const salary = recorded("t1", { card: "bank", last4: null });
+    expect(decideMatch(paid(), [salary])).toEqual({ kind: "none" });
+    expect(decideMatch(paid({ card: "bank", last4: null }), [recorded("t1")])).toEqual({ kind: "none" });
+  });
+
+  it("doesn't widen the window for purchases", () => {
+    const purchase = subject({ card: "card", time: T0 + DAY });
+    expect(decideMatch(purchase, [cand({ id: "t1", card: "card" })])).toEqual({ kind: "none" });
   });
 });

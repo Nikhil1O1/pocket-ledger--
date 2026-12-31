@@ -4,15 +4,15 @@ import { parseMessage } from "@/ingestion/parser";
 import { allFixtures } from "@/ingestion/email/__tests__/fixtures";
 import { EMAIL_RULES, local, parseFixture } from "./emailRuleHarness";
 
-/** Look-alikes and the transfer templates (S5, S6, I3) that must never parse. */
+/** Look-alikes and slice's transfer notice (S6), which must never parse. */
 const isRejected = (template: string) =>
-  template.startsWith("NEG-") || ["S5", "S6", "I3"].includes(template);
+  template.startsWith("NEG-") || template === "S6";
 const fixtures = allFixtures();
 
 describe("email rule set", () => {
-  it("has 17 email-only rules with unique ids", () => {
-    expect(EMAIL_PARSING_RULES).toHaveLength(17);
-    expect(new Set(EMAIL_PARSING_RULES.map((r) => r.id)).size).toBe(17);
+  it("has 19 email-only rules with unique ids", () => {
+    expect(EMAIL_PARSING_RULES).toHaveLength(19);
+    expect(new Set(EMAIL_PARSING_RULES.map((r) => r.id)).size).toBe(19);
     expect(EMAIL_RULES.every((r) => r.channel === "EMAIL")).toBe(true);
   });
 

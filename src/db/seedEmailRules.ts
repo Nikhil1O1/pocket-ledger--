@@ -6,17 +6,14 @@ import type { SeedRule } from "./seedParsingRules";
  * (I1 and I1u share a rule). Bodies are matched after HTML → text and
  * `normalizeForMatching`, so slice's label/value rows are separate lines.
  *
- * Not here on purpose: S5, S6 and I3 are transfers between the user's own
- * accounts (card bill payments, atom → savings). They are on the email
- * negative list and never become transactions.
+ * Not here on purpose: S6 is a transfer between the user's own accounts (atom →
+ * savings). It is on the email negative list and never becomes a transaction.
  *
  * Every pattern anchors the amount on the transaction verb, never on the
  * balance/limit sentences that follow ("Avl. Bal. ₹…", "Available Credit
  * Limit … INR …").
  */
 export type EmailSeedRule = SeedRule & { channel: "EMAIL" };
-
-const FLAG = "seed:emailRules:v1";
 
 /** Amount: "1,234.56", "199.0", "2500". */
 const AMT = String.raw`[\d,]+(?:\.\d+)?`;
@@ -35,7 +32,7 @@ const YES = "alerts@yes.bank.in";
 const SLICE_DATE = row("Transaction date", "date", String.raw`\d{1,2}-[A-Za-z]{3}-\d{2}`);
 const SLICE_RRN = String.raw`RRN\s*\n\s*(?<ref>\d{6,})`;
 
-export const EMAIL_PARSING_RULES: EmailSeedRule[] = [
+const ALERT_RULES: EmailSeedRule[] = [
   // --- HDFC ---------------------------------------------------------------
   {
     id: "email-hdfc-cc-spend-v1",
@@ -217,21 +214,59 @@ export const EMAIL_PARSING_RULES: EmailSeedRule[] = [
   },
 ];
 
+/** Payments received by a card. Added in v2: until then they were ignored. */
+const CARD_PAYMENT_RULES: EmailSeedRule[] = [
+  {
+    // "…Credit Card account 4000 XXXX XXXX 7777 on 02-Dec-2026": the last group
+    // is the card. Same payee as the SMS rule, icici-cc-payment-received-v1.
+    id: "email-icici-cc-payment-v1",
+    label: "ICICI credit card payment (email)",
+    senderPattern: ICICI,
+    bodyPattern: String.raw`received payment of INR (?<amount>${AMT}) on your ICICI Bank Credit Card account (?:[\dX]{4} ){3}(?<last4>\d{4}) on (?<date>\d{1,2}-[A-Za-z]{3}-\d{4})`,
+    typeMode: "CREDIT",
+    merchantConst: "ICICI CREDIT CARD PAYMENT",
+    dateFormats: ["dd-MMM-yyyy", "d-MMM-yyyy"],
+    channel: "EMAIL",
+  },
+  {
+    // slice prints neither the card's digits nor a date here.
+    id: "email-slice-cc-repayment-v1",
+    label: "slice credit card repayment (email)",
+    senderPattern: SLICE,
+    bodyPattern: String.raw`received your repayment of ₹\s*(?<amount>${AMT}) for the slice credit card`,
+    typeMode: "CREDIT",
+    merchantConst: "SLICE CREDIT CARD PAYMENT",
+    channel: "EMAIL",
+  },
+];
+
+export const EMAIL_PARSING_RULES: EmailSeedRule[] = [...ALERT_RULES, ...CARD_PAYMENT_RULES];
+
+/** Each batch is inserted once, so installs that have v1 still get v2. */
+const SEED_BATCHES: { flag: string; rules: EmailSeedRule[] }[] = [
+  { flag: "seed:emailRules:v1", rules: ALERT_RULES },
+  { flag: "seed:emailRules:v2", rules: CARD_PAYMENT_RULES },
+];
+
 /**
  * Inserts the email rules once (flag per version), when email is connected
  * or synced, so `db/client.ts` doesn't need to know about email. INSERT OR
  * IGNORE keeps a rule the user already edited.
  */
 export async function ensureEmailRuleSeeds(): Promise<void> {
+  for (const batch of SEED_BATCHES) await seedBatch(batch.flag, batch.rules);
+}
+
+async function seedBatch(flag: string, rules: EmailSeedRule[]): Promise<void> {
   const db = await getDb();
   const done = await db.getFirstAsync<{ value: string }>(
     "SELECT value FROM app_kv WHERE key = ?",
-    [FLAG]
+    [flag]
   );
   if (done) return;
   const now = Date.now();
   await db.withTransactionAsync(async () => {
-    for (const r of EMAIL_PARSING_RULES) {
+    for (const r of rules) {
       await db.runAsync(
         `INSERT OR IGNORE INTO parsing_rules
            (id, label, sender_pattern, body_pattern, flags, type_mode, merchant_const,
@@ -252,7 +287,7 @@ export async function ensureEmailRuleSeeds(): Promise<void> {
     }
     await db.runAsync(
       "INSERT INTO app_kv (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      [FLAG]
+      [flag]
     );
   });
 }

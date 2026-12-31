@@ -1,11 +1,11 @@
 import { accountDisplayName, accountTypeLabel } from "@/lib/account";
-import type { Account } from "@/types";
+import type { AccountRef } from "@/types";
 import { OptionSheet } from "./OptionSheet";
 
 interface AccountPickerSheetProps {
   visible: boolean;
   onClose: () => void;
-  accounts: Account[];
+  accounts: AccountRef[];
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   /** Label for the "no account" choice (e.g. "None" or "All accounts"). */

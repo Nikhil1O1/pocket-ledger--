@@ -20,6 +20,7 @@ export function AccountsPane() {
   const router = useRouter();
   const toast = useToast();
   const refreshKey = useLedgerStore((s) => s.refreshKey);
+  const bumpRefresh = useLedgerStore((s) => s.bumpRefresh);
 
   const [accounts, setAccounts] = useState<AccountWithCount[]>([]);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -53,8 +54,11 @@ export function AccountsPane() {
     setEditorOpen(true);
   };
 
-  const viewTransactions = (id: string) => {
-    router.push({ pathname: "/ledger", params: { accountId: id } });
+  const viewTransactions = (a: AccountWithCount) => {
+    router.push({
+      pathname: a.type === "CREDIT_CARD" ? "/cards" : "/ledger",
+      params: { accountId: a.id },
+    });
   };
 
   const save = async () => {
@@ -67,8 +71,9 @@ export function AccountsPane() {
       } else {
         await createAccount({ bank: bank.trim(), last4: last4.trim(), type, label: label.trim() || null });
       }
-      await load();
       setEditorOpen(false);
+      // The type decides which tab an account's entries are in, and what counts.
+      bumpRefresh();
     } catch {
       toast({ message: "Couldn’t save the account.", type: "error" });
     } finally {
@@ -92,7 +97,7 @@ export function AccountsPane() {
           style: "destructive",
           onPress: async () => {
             await deleteAccount(a.id);
-            await load();
+            bumpRefresh();
           },
         },
       ]
@@ -202,7 +207,7 @@ export function AccountsPane() {
                 icon="receipt-outline"
                 onPress={() => {
                   setEditorOpen(false);
-                  viewTransactions(editing.id);
+                  viewTransactions(editing);
                 }}
               />
               <Button label="Delete account" variant="ghost" onPress={doDelete} />

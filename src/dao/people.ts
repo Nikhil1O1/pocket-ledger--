@@ -35,12 +35,13 @@ export async function listPeople(): Promise<Person[]> {
 export async function listPeopleWithStats(): Promise<PersonWithStats[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<
-    PersonRow & { outstanding: number | null; open_count: number; lifetime: number | null }
+    PersonRow & { outstanding: number | null; open_count: number; lifetime: number | null; transfer_count: number }
   >(
     `SELECT p.*,
             SUM(MAX(s.amount - s.settled_amount, 0))        AS outstanding,
             SUM(CASE WHEN s.settled_amount < s.amount THEN 1 ELSE 0 END) AS open_count,
-            SUM(s.amount)                                   AS lifetime
+            SUM(s.amount)                                   AS lifetime,
+            (SELECT COUNT(*) FROM transactions t WHERE t.transfer_person_id = p.id) AS transfer_count
        FROM people p
        LEFT JOIN transaction_splits s ON s.person_id = p.id
       GROUP BY p.id
@@ -51,6 +52,7 @@ export async function listPeopleWithStats(): Promise<PersonWithStats[]> {
     outstanding: r.outstanding ?? 0,
     openCount: r.open_count ?? 0,
     lifetime: r.lifetime ?? 0,
+    transferCount: r.transfer_count,
   }));
 }
 
@@ -118,7 +120,11 @@ export async function createPersonOn(
  * name with no separate "add person" step.
  */
 export async function findOrCreatePerson(name: string): Promise<Person> {
-  const db = await getDb();
+  return findOrCreatePersonOn(await getDb(), name);
+}
+
+/** Same as findOrCreatePerson but on a supplied connection (use inside a transaction). */
+export async function findOrCreatePersonOn(db: SQLiteDatabase, name: string): Promise<Person> {
   const trimmed = name.trim();
   const existing = await db.getFirstAsync<PersonRow>(
     "SELECT * FROM people WHERE name = ? LIMIT 1",
@@ -159,6 +165,7 @@ export async function updatePerson(
  * missing from the totals. There's deliberately no plain `deletePerson`: the FK
  * cascade would drop their split rows while leaving `my_share` below `amount`,
  * and spending would under-report forever with nothing left to explain the gap.
+ * Payments on their running balance become ordinary entries (FK SET NULL).
  */
 export async function deletePersonAndRebalance(id: string): Promise<void> {
   const db = await getDb();
@@ -178,10 +185,11 @@ export async function deletePersonAndRebalance(id: string): Promise<void> {
     }
     await db.runAsync("DELETE FROM people WHERE id = ?", [id]);
     // A transaction whose only splits belonged to this person is whole again.
+    // Paybacks have no splits either, but their share is the part that counts.
     await db.runAsync(
       `UPDATE transactions
           SET my_share = NULL
-        WHERE my_share IS NOT NULL
+        WHERE my_share IS NOT NULL AND reimbursement = 0
           AND NOT EXISTS (
             SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id
           )`

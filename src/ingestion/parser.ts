@@ -1,4 +1,5 @@
 import type { Channel, ParsedMessage } from "@/types";
+import { cardSignal } from "./cardSignal";
 import { ruleAppliesTo } from "./channel";
 import { runCompiledRule, type CompiledRule } from "./ruleEngine";
 import { genericRules } from "./rules/upiGeneric";
@@ -41,7 +42,10 @@ export function parseMessage(
     if (!ruleAppliesTo(rule.channel, channel)) continue;
     const parsed = runCompiledRule(rule, sender, normBody, opts.receivedAt);
     if (parsed && parsed.amount != null) {
-      return { parsed: { ...EMPTY_PARSED, ...parsed }, ruleId: rule.id };
+      return {
+        parsed: { ...EMPTY_PARSED, ...parsed, card: cardSignal(rule.id, normBody) },
+        ruleId: rule.id,
+      };
     }
   }
   const useFallback = opts.allowFallback ?? channel !== "EMAIL";
@@ -52,7 +56,10 @@ export function parseMessage(
       const partial = rule.parse ? rule.parse(normBody) : null;
       if (partial && partial.amount != null) {
         return {
-          parsed: enrichParsed({ ...EMPTY_PARSED, ...partial }, normBody),
+          parsed: {
+            ...enrichParsed({ ...EMPTY_PARSED, ...partial }, normBody),
+            card: cardSignal(rule.id, normBody),
+          },
           ruleId: rule.id,
         };
       }

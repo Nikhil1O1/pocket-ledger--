@@ -21,7 +21,8 @@ export function scoreConfidence(
       s += 0.15; // exact VPA is the most reliable signal
       break;
     case "UPI_CLASS":
-      s += 0.08; // P2P / utility classification default
+    case "CARD_BILL":
+      s += 0.08; // P2P / utility / card bill classification default
       break;
     case "MERCHANT_EXACT":
     case "MERCHANT_CONTAINS":

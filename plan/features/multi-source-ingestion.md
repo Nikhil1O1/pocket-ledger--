@@ -338,4 +338,5 @@ All answered on 2026-12-10:
 - ~~BoB small UPI?~~ **Rarely or never.** The coverage gap is accepted and no
   notification reader is planned.
 - ~~Transfers?~~ **Don't record them.** S5, S6 and I3 are ignored. B1 and H5
-  stay as normal debits (§0.1 finding 4).
+  stay as normal debits (§0.1 finding 4). *Changed with the Cards tab: S5 and I3
+  are recorded as payments received by the card, which count toward no total.*

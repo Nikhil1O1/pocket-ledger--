@@ -23,6 +23,8 @@ interface SettleSheetProps {
   personName: string;
   /** Total currently owed — prefills the amount and caps the "settle all" path. */
   outstanding: number;
+  /** Some of it is for card purchases, whose payback counts as money in. */
+  hasCardSplits: boolean;
   onSettled: () => void;
 }
 
@@ -34,7 +36,8 @@ interface SettleSheetProps {
  * The optional credit picker is what keeps the totals honest. When a friend UPIs
  * you back, that arrives as a CREDIT in the ledger and would count as income —
  * money that was never yours. Pointing at it here flags it as a reimbursement so
- * it stops inflating the month.
+ * it stops inflating the month. The part that repaid card purchases does count,
+ * because Home counts their bill in full.
  */
 export function SettleSheet({
   visible,
@@ -42,6 +45,7 @@ export function SettleSheet({
   personId,
   personName,
   outstanding,
+  hasCardSplits,
   onSettled,
 }: SettleSheetProps) {
   const { colors } = useTheme();
@@ -68,8 +72,8 @@ export function SettleSheet({
     if (!canSettle) return;
     setBusy(true);
     try {
-      const { leftover } = await settlePerson(personId, amount);
-      if (creditId) await setReimbursement(creditId, true);
+      const { leftover, onCards } = await settlePerson(personId, amount);
+      if (creditId) await setReimbursement(creditId, true, onCards);
       haptics.success();
       const settled = amount - leftover;
       toast({
@@ -138,7 +142,9 @@ export function SettleSheet({
         {showCredits ? (
           <View style={styles.credits}>
             <Text style={[styles.hint, { color: colors.textSecondary }]}>
-              Pick the matching credit so it isn't counted as income.
+              {hasCardSplits
+                ? "Pick the matching credit. Only the part for card purchases counts, against the bill."
+                : "Pick the matching credit so it isn't counted as income."}
             </Text>
             {candidates.length === 0 ? (
               <Text style={[styles.hint, { color: colors.textSecondary }]}>

@@ -115,6 +115,7 @@ function RootNavigator({ error }: { error: string | null }) {
           }}
         />
         <Stack.Screen name="person/[id]" options={{ title: "Split history" }} />
+        <Stack.Screen name="transfers/[id]" options={{ title: "Running balance" }} />
         <Stack.Screen name="settings/automation" options={{ title: "Sources & rules" }} />
         <Stack.Screen name="settings/organize" options={{ title: "Organize" }} />
         <Stack.Screen name="settings/data" options={{ title: "Data" }} />

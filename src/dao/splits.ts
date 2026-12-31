@@ -1,6 +1,6 @@
 import { getDb } from "@/db/client";
 import { newId } from "@/lib/id";
-import { applyPayment, isBalanced, lineOutstanding, toPaise } from "@/lib/split";
+import { applyPayment, isBalanced, lineOutstanding, toPaise, toRupees } from "@/lib/split";
 import type {
   SplitDraftEntry,
   SplitWithPerson,
@@ -64,11 +64,12 @@ export async function saveSplit(
   const db = await getDb();
   const others = entries.filter((e) => e.personId && toPaise(e.amount) > 0);
 
-  const tx = await db.getFirstAsync<{ amount: number }>(
-    "SELECT amount FROM transactions WHERE id = ?",
+  const tx = await db.getFirstAsync<{ amount: number; transfer_person_id: string | null }>(
+    "SELECT amount, transfer_person_id FROM transactions WHERE id = ?",
     [txId]
   );
   if (!tx) throw new Error("Transaction not found");
+  if (tx.transfer_person_id) throw new Error("This payment is on a running balance");
   if (toPaise(myShare) < 0) {
     throw new Error("Your share can't be negative");
   }
@@ -153,6 +154,7 @@ export async function getSplitsForPerson(
       tx_note: string | null;
       tx_amount: number;
       tx_timestamp: number;
+      tx_on_card: number;
       cat_name: string | null;
       cat_color: string | null;
       cat_icon: string | null;
@@ -162,6 +164,7 @@ export async function getSplitsForPerson(
             t.note      AS tx_note,
             t.amount    AS tx_amount,
             t.timestamp AS tx_timestamp,
+            t.on_card   AS tx_on_card,
             c.name      AS cat_name,
             c.color     AS cat_color,
             c.icon      AS cat_icon
@@ -177,6 +180,7 @@ export async function getSplitsForPerson(
     txNote: r.tx_note,
     txAmount: r.tx_amount,
     txTimestamp: r.tx_timestamp,
+    txOnCard: r.tx_on_card === 1,
     txCategoryName: r.cat_name,
     txCategoryColor: r.cat_color,
     txCategoryIcon: r.cat_icon,
@@ -217,15 +221,16 @@ export async function settleLine(
 /**
  * Applies a payback from one person across their open lines, oldest first.
  * Returns the amount that couldn't be applied because it exceeded what they
- * owed — the caller surfaces that rather than silently banking an overpayment.
+ * owed — the caller surfaces that rather than silently banking an overpayment —
+ * and how much of it repaid credit card purchases (see `setReimbursement`).
  */
 export async function settlePerson(
   personId: string,
   amount: number
-): Promise<{ leftover: number }> {
+): Promise<{ leftover: number; onCards: number }> {
   const db = await getDb();
-  const rows = await db.getAllAsync<SplitRow>(
-    `SELECT s.* FROM transaction_splits s
+  const rows = await db.getAllAsync<SplitRow & { on_card: number }>(
+    `SELECT s.*, t.on_card FROM transaction_splits s
        JOIN transactions t ON t.id = s.transaction_id
       WHERE s.person_id = ? AND s.settled_amount < s.amount
       ORDER BY t.timestamp ASC`,
@@ -239,6 +244,11 @@ export async function settlePerson(
     })),
     amount
   );
+  let onCards = 0;
+  for (const u of updates) {
+    const row = rows.find((r) => r.id === u.id)!;
+    if (row.on_card) onCards += toPaise(u.settledAmount) - toPaise(row.settled_amount);
+  }
   if (updates.length) {
     const now = Date.now();
     await db.withTransactionAsync(async () => {
@@ -255,7 +265,7 @@ export async function settlePerson(
       }
     });
   }
-  return { leftover };
+  return { leftover, onCards: toRupees(onCards) };
 }
 
 /** Re-opens a line (undo for a mistaken settle). */
@@ -280,15 +290,22 @@ export async function unsettlePerson(personId: string): Promise<void> {
  * Flags a CREDIT as someone paying me back, so the totals stop counting it as
  * income. The expense it repays was already reduced to my share, so counting
  * the payback as income would double-count it in `net`.
+ *
+ * Card purchases are the exception: Home counts their bill in full, so the part
+ * of the payback that repaid them (`onCards`) does count as money in. It is kept
+ * in `my_share`; an unsplit CREDIT has no other use for it.
  */
 export async function setReimbursement(
   txId: string,
-  value: boolean
+  value: boolean,
+  onCards = 0
 ): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
-    [value ? 1 : 0, Date.now(), txId]
+    `UPDATE transactions
+        SET reimbursement = ?, my_share = MIN(amount, ?), updated_at = ?
+      WHERE id = ?`,
+    [value ? 1 : 0, value && onCards > 0 ? onCards : null, Date.now(), txId]
   );
 }
 
@@ -302,7 +319,8 @@ export interface CreditCandidate {
 /**
  * Recent CREDITs not already flagged as reimbursements — the shortlist shown
  * when settling, so the user can point at the actual payback that landed in
- * their account instead of hunting for it in the ledger.
+ * their account instead of hunting for it in the ledger. Card-side credits are
+ * refunds and bill payments, never a friend's money, so they aren't offered.
  */
 export async function listReimbursementCandidates(
   sinceDays = 90,
@@ -318,7 +336,8 @@ export async function listReimbursementCandidates(
   }>(
     `SELECT id, amount, note, timestamp
        FROM transactions
-      WHERE type = 'CREDIT' AND reimbursement = 0 AND timestamp >= ?
+      WHERE type = 'CREDIT' AND reimbursement = 0 AND on_card = 0
+        AND transfer_person_id IS NULL AND my_share IS NULL AND timestamp >= ?
       ORDER BY timestamp DESC
       LIMIT ?`,
     [since, limit]

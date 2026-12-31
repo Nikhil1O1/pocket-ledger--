@@ -14,7 +14,8 @@ const WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
  * Surfaces a merchant the user keeps leaving uncategorized: ≥3 AUTO rows in the
  * last 60 days sharing a title, with no category. Skips merchants snoozed within
  * the last 30 days. Returns the strongest candidate, or null. Grouping is by the
- * transaction title (note) — no JSON parsing needed.
+ * transaction title (note) — no JSON parsing needed. Payments received by a card
+ * and running balances are left out: they need no category.
  */
 export async function findBatchSuggestion(): Promise<BatchSuggestion | null> {
   const db = await getDb();
@@ -24,6 +25,8 @@ export async function findBatchSuggestion(): Promise<BatchSuggestion | null> {
        FROM transactions
       WHERE source = 'AUTO' AND category_id IS NULL
         AND note IS NOT NULL AND TRIM(note) <> ''
+        AND NOT (on_card = 1 AND type = 'CREDIT')
+        AND transfer_person_id IS NULL
         AND timestamp >= ?
       GROUP BY note COLLATE NOCASE
       HAVING n >= 3

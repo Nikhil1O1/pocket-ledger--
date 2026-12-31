@@ -29,6 +29,7 @@ import {
 } from "@/dao/suggestions";
 import { fetchTransactionsWithTags } from "@/dao/transactions";
 import { PendingBanner } from "@/features/automation/PendingBanner";
+import { CardsNotice } from "@/features/cards/CardsNotice";
 import { BatchSuggestionCard } from "@/features/merchant-map/BatchSuggestionCard";
 import {
   MapMerchantSheet,
@@ -87,7 +88,7 @@ export default function DashboardScreen() {
     const [t, s, r, sug, cur, last] = await Promise.all([
       getMonthlyTotals(profileId, start, end),
       getSpendByCategory(profileId, start, end),
-      fetchTransactionsWithTags({ profileId, startTs: start, endTs: end, limit: 3 }),
+      fetchTransactionsWithTags({ profileId, startTs: start, endTs: end, onCard: false, limit: 3 }),
       findBatchSuggestion(),
       getDailySpend(profileId, start, end),
       getDailySpend(profileId, prev.start, prev.end),
@@ -231,6 +232,7 @@ export default function DashboardScreen() {
             onDismiss={dismissSuggestion}
           />
         ) : null}
+        <CardsNotice />
         {loading ? null : !hasData ? (
           <View style={styles.emptyWrap}>
             <EmptyState

@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  getPendingMessages,
-  markIgnored,
-  markCommitted,
-  parsedFromMessage,
-  setStatus,
-} from "@/dao/rawMessages";
-import { createTransaction, deleteTransaction } from "@/dao/transactions";
-import { resolveOrCreateAccount } from "@/dao/accounts";
-import { listAllowlist } from "@/dao/senderAllowlist";
+import type { LearnedSide } from "@/dao/accounts";
+import { getPendingMessages, markIgnored } from "@/dao/rawMessages";
 import {
   reinforceRoute,
   updateRoute,
@@ -16,11 +8,11 @@ import {
   upsertUpiRoute,
 } from "@/dao/merchantRoutes";
 import { findOrCreateTag } from "@/dao/tags";
-import { deriveBank } from "@/lib/account";
 import { useLedgerStore } from "@/store/ledgerStore";
 import { useMetaStore } from "@/store/metaStore";
 import { useReviewStore } from "@/store/reviewStore";
 import type { RawMessage, TransactionInput, UpiClass } from "@/types";
+import { commitReviewed, undoReviewed, type Committed } from "./commitReviewed";
 
 /**
  * What the review card decided about learning. Reinforcement of an existing route
@@ -145,35 +137,8 @@ export function useReviewQueue() {
       message: RawMessage,
       input: TransactionInput,
       learn?: LearnDecision
-    ): Promise<{
-      txId: string;
-      newAccount: string | null;
-      learned: string | null;
-    }> => {
-      const parsed = parsedFromMessage(message);
-      const last4 = parsed?.accountLast4 ?? null;
-
-      // Attribute to an account (bank from sender + last4), creating it if new.
-      let accountId: string | null = null;
-      let newAccount: string | null = null;
-      if (last4) {
-        const bank = deriveBank(message.sender, await listAllowlist(), message.channel);
-        const { id, isNew } = await resolveOrCreateAccount(bank, last4);
-        accountId = id;
-        if (isNew) newAccount = `${bank} ••${last4}`;
-      }
-
-      const txId = await createTransaction(
-        { ...input, accountId },
-        {
-          source: "AUTO",
-          rawMessageId: message.id,
-          confidence: message.confidence,
-          accountLast4: last4,
-          ref: parsed?.ref ?? null,
-        }
-      );
-      await markCommitted(message.id, txId);
+    ): Promise<Committed & { learned: string | null }> => {
+      const { txId, newAccount, typed } = await commitReviewed(message, input);
 
       const learned = learn ? await applyLearning(learn, input, txId) : null;
 
@@ -184,23 +149,15 @@ export function useReviewQueue() {
       bumpRefresh();
       dequeue(message.id);
       await refreshCount();
-      return { txId, newAccount, learned };
+      return { txId, newAccount, learned, typed };
     },
     [bumpRefresh, refreshCount, reloadTags]
   );
 
   /** Reverses a confirm: deletes the tx and puts the message back to PENDING. */
   const undoConfirm = useCallback(
-    async (message: RawMessage, txId: string) => {
-      const parsed = parsedFromMessage(message);
-      await deleteTransaction(txId);
-      await setStatus(
-        message.id,
-        "PENDING",
-        parsed,
-        message.confidence,
-        message.matchedRule
-      );
+    async (message: RawMessage, txId: string, typed: LearnedSide | null) => {
+      await undoReviewed(message, txId, typed);
       bumpRefresh();
       await refreshCount();
       await reload();

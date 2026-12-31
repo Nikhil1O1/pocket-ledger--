@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { backfillCardSide } from "./cardBackfill";
 import {
   SCHEMA_V1,
   SCHEMA_V2,
@@ -11,6 +12,11 @@ import {
   SCHEMA_V8_RAW_MESSAGES,
   SCHEMA_V8_RULES_CHANNEL,
   SCHEMA_V8_TX_REF,
+  SCHEMA_V10_PAYEES,
+  SCHEMA_V10_TX_PERSON,
+  SCHEMA_V9_ON_CARD,
+  SCHEMA_V9_OPENING_AT,
+  SCHEMA_V9_OPENING_DUE,
 } from "./schema.sql";
 
 /**
@@ -115,6 +121,34 @@ const MIGRATIONS: Migration[] = [
       if (!(await columnExists(db, "transactions", "ref"))) {
         await db.execAsync(SCHEMA_V8_TX_REF);
       }
+    },
+  },
+  {
+    // v9: credit cards apart from bank money (transactions.on_card,
+    // accounts.opening_due and opening_at), and past card entries moved to the
+    // card side. A restored older backup takes the same step.
+    version: 9,
+    up: async (db) => {
+      if (!(await columnExists(db, "transactions", "on_card"))) {
+        await db.execAsync(SCHEMA_V9_ON_CARD);
+      }
+      if (!(await columnExists(db, "accounts", "opening_due"))) {
+        await db.execAsync(SCHEMA_V9_OPENING_DUE);
+      }
+      if (!(await columnExists(db, "accounts", "opening_at"))) {
+        await db.execAsync(SCHEMA_V9_OPENING_AT);
+      }
+      await backfillCardSide(db);
+    },
+  },
+  {
+    // v10: running balances with people (payments that should come back).
+    version: 10,
+    up: async (db) => {
+      if (!(await columnExists(db, "transactions", "transfer_person_id"))) {
+        await db.execAsync(SCHEMA_V10_TX_PERSON);
+      }
+      await db.execAsync(SCHEMA_V10_PAYEES);
     },
   },
 ];

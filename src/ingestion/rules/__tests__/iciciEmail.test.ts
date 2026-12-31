@@ -34,6 +34,16 @@ describe("ICICI email rules (catalog §2.4)", () => {
       ref: null,
       occurredAt: local(2026, 6, 4),
     },
+    // The card is printed whole but masked: "4000 XXXX XXXX 7777".
+    "I3-icici-cc-payment-received.eml": {
+      rule: "email-icici-cc-payment-v1",
+      amount: 2000,
+      type: "CREDIT",
+      merchant: "ICICI CREDIT CARD PAYMENT",
+      last4: "7777",
+      ref: null,
+      occurredAt: local(2026, 12, 2),
+    },
   });
 
   it("keeps a morning ICICI spend in the morning", () => {

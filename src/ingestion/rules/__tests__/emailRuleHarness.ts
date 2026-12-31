@@ -28,7 +28,7 @@ export interface Expected {
   merchant: string | null;
   last4: string | null;
   ref: string | null;
-  occurredAt: number;
+  occurredAt: number | null;
   receivedAt?: number;
 }
 

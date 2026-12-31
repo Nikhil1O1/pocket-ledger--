@@ -29,9 +29,18 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="cards"
+        options={{
+          title: "Cards",
+          tabBarIcon: ({ color, focused }) => (
+            <AppIcon name="CreditCard" color={color} size={24} weight={focused ? "fill" : "regular"} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="split"
         options={{
-          title: "Split",
+          title: "People",
           tabBarIcon: ({ color, focused }) => (
             <AppIcon name="Users" color={color} size={24} weight={focused ? "fill" : "regular"} />
           ),

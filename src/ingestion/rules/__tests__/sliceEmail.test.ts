@@ -39,5 +39,15 @@ describe("slice email rules (catalog §2.2)", () => {
       ref: "600000000004",
       occurredAt: local(2026, 12, 3),
     },
+    // Prints neither the card nor a date, so it takes the email's own.
+    "S5-slice-cc-repayment.eml": {
+      rule: "email-slice-cc-repayment-v1",
+      amount: 500,
+      type: "CREDIT",
+      merchant: "SLICE CREDIT CARD PAYMENT",
+      last4: null,
+      ref: null,
+      occurredAt: null,
+    },
   });
 });

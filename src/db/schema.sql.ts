@@ -292,3 +292,48 @@ export const SCHEMA_V8_TX_REF = `
 ALTER TABLE transactions ADD COLUMN ref TEXT;
 CREATE INDEX IF NOT EXISTS idx_tx_ref ON transactions(ref) WHERE ref IS NOT NULL;
 `;
+
+/**
+ * v9 — credit cards kept apart from bank money.
+ *
+ * `on_card` puts a transaction on the card side (purchases, refunds and
+ * payments received by the card): only the Cards tab reads those, while Home
+ * and Ledger read the rest. It is stored rather than derived from the account,
+ * because deleting an account unlinks its transactions, which would drop them
+ * back into Home.
+ *
+ * `opening_due` is what a card owed at `opening_at`, as the user set it; older
+ * entries are already in it. With no `opening_at`, every entry counts on top.
+ */
+export const SCHEMA_V9_ON_CARD = `
+ALTER TABLE transactions ADD COLUMN on_card INTEGER NOT NULL DEFAULT 0;
+`;
+export const SCHEMA_V9_OPENING_DUE = `
+ALTER TABLE accounts ADD COLUMN opening_due REAL NOT NULL DEFAULT 0;
+`;
+export const SCHEMA_V9_OPENING_AT = `
+ALTER TABLE accounts ADD COLUMN opening_at INTEGER;
+`;
+
+/**
+ * v10 — running balances: money that goes to someone and comes back.
+ *
+ * `transfer_person_id` puts a payment on that person's balance and keeps it out
+ * of every total. `person_payees` holds the UPI IDs and names their payments are
+ * recognised by; each belongs to one person.
+ */
+export const SCHEMA_V10_TX_PERSON = `
+ALTER TABLE transactions ADD COLUMN transfer_person_id TEXT REFERENCES people(id) ON DELETE SET NULL;
+`;
+export const SCHEMA_V10_PAYEES = `
+CREATE TABLE IF NOT EXISTS person_payees (
+  kind       TEXT    NOT NULL CHECK (kind IN ('UPI','NAME')),
+  key        TEXT    NOT NULL,
+  person_id  TEXT    NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tx_transfer ON transactions(transfer_person_id)
+  WHERE transfer_person_id IS NOT NULL;
+`;
